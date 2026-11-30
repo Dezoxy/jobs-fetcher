@@ -10,7 +10,7 @@ import { createSqliteD1, hasSqlite } from './sqlite-d1.testkit.mjs';
 import { toRow, fromRow, chunkJson, commitStatements, loadState, readSnapshot, serialize, renderSnapshot } from './store.mjs';
 import { planImport, runImport, parseLedger, main as importMain } from './import.mjs';
 import { exportJson } from './export-json.mjs';
-import { buildBundle, uploadBundle } from './backup.mjs';
+import { backupD1, buildBundle, checkBackupAge, uploadBundle } from './backup.mjs';
 import { merge } from './merge.mjs';
 import { D1_MAX_PARAMS, D1_MAX_SQL_BYTES } from './d1.mjs';
 
@@ -174,6 +174,18 @@ test('backup bundle carries every table of both databases and uploads write-once
       async downloadToBuffer() { return blobs.get(name); } }) };
     const name = await uploadBundle(container, bundle, new Date(AT));
     assert.match(name, /^backups\/2026-11-24T20:00:00\.000Z-[0-9a-f]{64}\.json$/);
+    // A finished backup leaves the marker the refresh checks; a failed one does not move it.
+    const env = {}, lines = [], log = l => lines.push(l);
+    await checkBackupAge(env, { cf, now: new Date(AT), log });
+    assert.match(lines.pop(), /reason=backup_stale last_success=never/);
+    await backupD1(env, container, { cf, now: new Date('2026-11-25T04:15:00Z') });
+    await backupD1(env, container, { cf, now: new Date('2026-11-26T04:15:00Z') });
+    const broken = { getBlockBlobClient: n => ({ name: n, async uploadData() {}, async downloadToBuffer() { return Buffer.from('x'); } }) };
+    await assert.rejects(backupD1(env, broken, { cf, now: new Date('2026-11-27T04:15:00Z') }), /verification failed/);
+    await checkBackupAge(env, { cf, now: new Date('2026-11-27T06:00:00Z'), log });
+    assert.deepEqual(lines, []);
+    await checkBackupAge(env, { cf, now: new Date('2026-11-27T06:16:00Z'), log });
+    assert.match(lines.pop(), /last_success=2026-11-26T04:15:00\.000Z/);
     const corrupt = { getBlockBlobClient: n => ({ name: n, async uploadData() {}, async downloadToBuffer() { return Buffer.from('x'); } }) };
     await assert.rejects(uploadBundle(corrupt, bundle), /verification failed/);
   } finally { cf.cleanup(); }

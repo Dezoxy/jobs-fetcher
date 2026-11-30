@@ -108,6 +108,8 @@ export async function main(args = process.argv.slice(2), env = process.env, deps
   }
   if (mode !== 'refresh') throw new Error('Unknown cloud command');
   federationConfig(env);
+  const checkBackupAge = deps.checkBackupAge ?? (await import('./v2/backup.mjs')).checkBackupAge;
+  await checkBackupAge(env);
   return (deps.refreshD1 ?? refreshD1)(env);
 }
 

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { main, refreshD1, v2Env, CV_FILES } from '../cloud-run.mjs';
+import { checkBackupAge } from './backup.mjs';
 
 const SECRETS = { EMPLOYEE_CV_SSH_KEY: 'cv-key', JOBS_DASHBOARD_SSH_KEY: 'dash-key', JOBS_TRACKER_CLIENT_SECRET: 'tr',
   JOBS_TRACKER_CLIENT_ID: 'tid', JOBS_CLOUD_ACCOUNT_URL: 'https://x.blob.core.windows.net' };
@@ -45,10 +46,12 @@ test('refreshD1 refuses without the CV key, and enabled notification without Tel
 
 test('cloud-run refresh always takes the v2 path; unknown and retired v1 commands fail', async () => {
   let called = 0;
-  const deps = { refreshD1: async () => { called++; return 8; } };
+  let checked = 0;
+  const deps = { refreshD1: async () => { called++; return 8; }, checkBackupAge: async () => { checked++; } };
   assert.equal(await main(['refresh'], { ...V2, JOBS_DATA_PLANE: 'd1' }, deps), 8);
   assert.equal(await main([], { ...V2 }, deps), 8);
   assert.equal(called, 2);
+  assert.equal(checked, 2);
   for (const mode of ['seed', 'reconcile', 'export', 'publish']) {
     await assert.rejects(main([mode, '--operator-login'], { ...V2 }, deps), /Unknown cloud command/);
   }
@@ -69,4 +72,23 @@ test('v2Env passes the image\'s ENGINE_VERSION through to the run note', () => {
 
 test('v2Env is an allowlist', () => {
   assert.deepEqual(Object.keys(v2Env({ PATH: '/bin', CLOUDFLARE_API_TOKEN: 'x', EMPLOYEE_CV_SSH_KEY: 'k', RANDOM: 'r' })).sort(), ['CLOUDFLARE_API_TOKEN', 'PATH']);
+});
+
+test('the backup age check logs one failure line when the marker is old, missing or unreadable, and never throws', async () => {
+  const now = new Date('2026-11-30T13:00:00Z');
+  const run = async query => { const lines = []; await checkBackupAge({}, { cf: { query }, now, log: l => lines.push(l) }); return lines; };
+  const at = value => async () => [{ value }];
+  assert.deepEqual(await run(at('2026-11-30T04:15:30.000Z')), []);
+  for (const query of [at('2026-11-29T04:15:30.000Z'), at('garbage'), async () => [], async () => { throw new Error('secret detail'); }]) {
+    const lines = await run(query);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^cloud_job event=failure job=backup reason=backup_(stale|check_failed)/);
+    assert.doesNotMatch(lines[0], /secret detail/);
+  }
+});
+
+test('the backup age check without Cloudflare configuration reports a failure instead of throwing', async () => {
+  const lines = [];
+  await checkBackupAge({}, { log: l => lines.push(l) });
+  assert.deepEqual(lines, ['cloud_job event=failure job=backup reason=backup_check_failed']);
 });

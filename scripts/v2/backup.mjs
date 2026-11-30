@@ -12,6 +12,10 @@ import { dumpDatabase } from './store.mjs';
 import { configFromEnv, createCloudflare } from './d1.mjs';
 
 export const BACKUP_MAX_BYTES = 32 * 1024 * 1024;
+// Tracker-database marker: when the last verified backup finished. A backup that
+// never starts logs nothing, so `refresh` reads this and reports it instead.
+const LAST_BACKUP_KEY = 'last_backup_at';
+const BACKUP_MAX_AGE_MS = 26 * 60 * 60 * 1000;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function buildBundle(cf, now = new Date()) {
@@ -39,6 +43,26 @@ export async function uploadBundle(container, bundle, now = new Date()) {
 export async function backupD1(env, container, { cf = createCloudflare(configFromEnv(env)), now = new Date() } = {}) {
   const { bundle, counts } = await buildBundle(cf, now);
   await uploadBundle(container, bundle, now);
+  await cf.query('tracker', 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+    [LAST_BACKUP_KEY, now.toISOString()]);
   console.log(`cloud_job event=success job=backup source=d1 bytes=${bundle.length} ` +
     Object.entries(counts).map(([t, n]) => `${t}=${n}`).join(' '));
+}
+
+/**
+ * Logs the failure line the Azure `failures` alert reads when the last backup is
+ * older than 26 hours, or cannot be proven recent. Never throws: a stale backup
+ * must not stop the refresh that noticed it.
+ */
+export async function checkBackupAge(env, { cf, now = new Date(), log = console.error } = {}) {
+  try {
+    const client = cf ?? createCloudflare(configFromEnv(env));
+    const [row] = await client.query('tracker', 'SELECT value FROM meta WHERE key = ?', [LAST_BACKUP_KEY]);
+    // A missing or unreadable marker gives NaN, which is not <= the limit either.
+    if (!(now - Date.parse(row?.value) <= BACKUP_MAX_AGE_MS)) {
+      log(`cloud_job event=failure job=backup reason=backup_stale last_success=${row ? row.value : 'never'}`);
+    }
+  } catch {
+    log('cloud_job event=failure job=backup reason=backup_check_failed');
+  }
 }

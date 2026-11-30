@@ -300,8 +300,10 @@ Observe seven days before the separate homelab retirement PR/deploy.
 
 The desired production schedule is one refresh at **13:00 UTC daily** (`0 13 * * *`),
 which is 14:00 in Hungary in winter and 15:00 in summer. Backup remains at
-`15 4 * * *` UTC. Both freshness limits are **26 hours**, allowing the daily
-interval plus two hours for execution and log ingestion. Dashboard stale indicators use the same 26-hour limit. Failure alerts remain
+`15 4 * * *` UTC. Dashboard stale indicators use a **26-hour** limit, allowing the
+daily interval plus two hours. There is no freshness alert (removed November 2026):
+a refresh that never starts raises no alert; a backup over 26 hours old is reported
+by the next refresh as `cloud_job event=failure job=backup`. Failure alerts remain
 on their existing 15-minute evaluation cycle.
 
 The cloud runner uses the most recent 13:00 UTC slot as its durable completion
@@ -337,7 +339,7 @@ contain more candidates and API fallback may retry.
    changes in this rollout. Use the operator apply path; do not weaken the guard.
 2. From main, create and review a fresh Terraform plan using the current
    production configuration and released image pin. Expected changes are the
-   refresh cron, freshness query and new image on both jobs if still pending.
+   refresh cron and new image on both jobs if still pending.
    Backup cron, identities, secret references, resources and federation settings
    must remain unchanged. Obtain explicit authorization before applying.
 3. Wait for refresh and backup executions to be idle, then apply the reviewed
@@ -345,10 +347,9 @@ contain more candidates and API fallback may retry.
    an in-flight execution and the next scheduled start. No namespace reseed or
    counter migration is needed. The schedule is defined in code; no new GitHub
    configuration variable is required.
-4. Read back the live refresh/backup cron expressions and freshness KQL. At the
+4. Read back the live refresh/backup cron expressions. At the
    first 13:00 UTC execution verify collection diagnostics, validation, completed
-   state, publication and intended notification. Before 26 hours elapse, confirm
-   that normal overnight inactivity does not cause a freshness alert. A skipped
+   state, publication and intended notification. A skipped
    completed slot is not proof that a new refresh succeeded.
 
 ## Recovery

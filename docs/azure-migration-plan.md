@@ -51,7 +51,7 @@ gateway or Dedicated workload profile is required by the current pipeline.
 | Infrastructure state | Separate backend account/resource group and private container; Entra authentication and Blob locking |
 | Credentials | Dedicated Standard Key Vault, RBAC, purge protection; values never managed by Terraform |
 | Recovery copies | Separate backup account/resource group, backup-writer identity, 30-day copy retention |
-| Logs / alerts | Private EU logs, 30-day retention, failure and freshness alerts every 15 minutes |
+| Logs / alerts | Private EU logs, 30-day retention, failure alert every 15 minutes (freshness rule removed November 2026) |
 | Cost budget | €5/month notification across runtime, backend and backup resources, confirmed in the subscription billing currency; a notification is not a spending cap |
 
 The 35-minute active-work limit is a proposed change from the VM's 60-minute

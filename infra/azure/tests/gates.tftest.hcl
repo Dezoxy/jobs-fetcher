@@ -130,7 +130,7 @@ run "static_claude_fallback_credentials_are_rejected" {
   expect_failures = [var.secret_names]
 }
 
-run "daily_schedules_and_freshness_are_aligned" {
+run "daily_schedules_and_failure_alert_are_aligned" {
   command = plan
   variables {
     jobs_enabled      = true
@@ -142,11 +142,7 @@ run "daily_schedules_and_freshness_are_aligned" {
     error_message = "Refresh must run once at 13:00 UTC; backup keeps its existing schedule."
   }
   assert {
-    condition     = strcontains(azurerm_monitor_scheduled_query_rules_alert_v2.jobs["freshness"].criteria[0].query, "[\"refresh\",26h,\"backup\",26h]")
-    error_message = "Daily refresh and backup freshness must allow 26 hours."
-  }
-  assert {
-    condition     = strcontains(azurerm_monitor_scheduled_query_rules_alert_v2.jobs["freshness"].criteria[0].query, "event=v2_refresh_exit job=refresh code=(0|8)") && strcontains(azurerm_monitor_scheduled_query_rules_alert_v2.jobs["failures"].criteria[0].query, "event=v2_refresh_exit job=refresh code=[1-9]")
-    error_message = "The v2 refresh exit line must count as fresh (0/8) and alert as a failure (non-zero)."
+    condition     = strcontains(azurerm_monitor_scheduled_query_rules_alert_v2.jobs["failures"].criteria[0].query, "event=v2_refresh_exit job=refresh code=[1-9]")
+    error_message = "A non-zero v2 refresh exit line must alert as a failure."
   }
 }

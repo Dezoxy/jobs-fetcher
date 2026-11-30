@@ -1,5 +1,5 @@
 locals {
-  failure_query   = <<-KQL
+  failure_query = <<-KQL
     union isfuzzy=true
       (datatable(TimeGenerated:datetime, Log_s:string, ContainerJobName_s:string, ContainerGroupName_s:string, Type_s:string, Reason_s:string) []),
       ContainerAppConsoleLogs_CL, ContainerAppSystemLogs_CL
@@ -12,22 +12,6 @@ locals {
         or tostring(column_ifexists("Type_s", "")) == "Error"
         or tostring(column_ifexists("Reason_s", "")) in ("ContainerCrashing", "ErrImagePull", "ImagePullBackOff", "JobExecutionFailed", "BackoffLimitExceeded")
     | summarize Failures = count()
-  KQL
-  freshness_query = <<-KQL
-    let Expected = datatable(Job:string, MaxAge:timespan) ["refresh",26h,"backup",26h];
-    let Success = ContainerAppConsoleLogs_CL
-      | where TimeGenerated > ago(2d)
-      | where tostring(column_ifexists("ContainerJobName_s", "")) startswith "jobs-"
-          or tostring(column_ifexists("ContainerGroupName_s", "")) startswith "jobs-"
-      // v2 logs only its exit; 0 and 8 both committed and published.
-      | where Log_s contains "cloud_job event=published" or Log_s contains "cloud_job event=success"
-          or Log_s matches regex @"cloud_job event=v2_refresh_exit job=refresh code=(0|8)\b"
-      | extend Job = extract(@"job=([a-z]+)", 1, Log_s)
-      | summarize LastSuccess = max(TimeGenerated) by Job;
-    Expected
-      | join kind=leftouter Success on Job
-      | where isnull(LastSuccess) or now() - LastSuccess > MaxAge
-      | summarize StaleJobs = count()
   KQL
 }
 resource "azurerm_monitor_action_group" "owner" {
@@ -43,8 +27,7 @@ resource "azurerm_monitor_action_group" "owner" {
 }
 resource "azurerm_monitor_scheduled_query_rules_alert_v2" "jobs" {
   for_each = {
-    failures  = { query = local.failure_query, column = "Failures", window = "PT30M" }
-    freshness = { query = local.freshness_query, column = "StaleJobs", window = "P2D" }
+    failures = { query = local.failure_query, column = "Failures", window = "PT30M" }
   }
   name                    = "jobs-dashboard-${each.key}"
   resource_group_name     = azurerm_resource_group.jobs.name

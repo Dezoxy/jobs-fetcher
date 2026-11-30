@@ -302,7 +302,8 @@ The desired production schedule is one refresh at **13:00 UTC daily** (`0 13 * *
 which is 14:00 in Hungary in winter and 15:00 in summer. Backup remains at
 `15 4 * * *` UTC. Dashboard stale indicators use a **26-hour** limit, allowing the
 daily interval plus two hours. There is no freshness alert (removed November 2026):
-a refresh or backup that never starts raises no alert. Failure alerts remain
+a refresh that never starts raises no alert; a backup over 26 hours old is reported
+by the next refresh as `cloud_job event=failure job=backup`. Failure alerts remain
 on their existing 15-minute evaluation cycle.
 
 The cloud runner uses the most recent 13:00 UTC slot as its durable completion

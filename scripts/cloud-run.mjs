@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FEDERATION_NAMES, federationConfig } from './claude-cli.mjs';
+import { restoreCodexLogin, storeCodexLogin } from './codex-auth.mjs';
 
 const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -30,16 +30,14 @@ export async function fetchCvFiles(command, { work, gitEnv, cvDir }) {
 }
 
 // v2 runner environment (scripts/v2/run.mjs): D1/KV, Telegram, collector
-// switches, and what the judge needs for Claude (judge.mjs builds a narrower
-// allowlist for each claude process; collectors get none of it). Never the
-// CV deploy key, the tracker credentials or the Blob configuration.
+// switches, and what the judge needs for Codex (judge.mjs builds a narrower
+// allowlist for each codex process; collectors get none of it). Never the
+// CV deploy key, the tracker credentials, the managed identity or the vault.
 export const V2_ENV = ['PATH', 'HOME', 'LANG', 'TZ',
   'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'JOBS_D1_ID', 'TRACKER_D1_ID', 'SNAPSHOT_KV_ID',
   'JOBS_EMPLOYEE_CV_ROOT', 'JOBS_REFRESH_NOTIFY_ENABLED', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID',
   'JOBS_REFRESH_LINKEDIN_ENABLED', 'JOBS_REFRESH_BROWSE_MIN_ROWS', 'JOBS_INDEED_PYTHON',
-  'ANTHROPIC_MODEL', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER',
-  'JOBS_REFRESH_JUDGE_EFFORT', 'JOBS_REFRESH_MERGE_EFFORT', ...FEDERATION_NAMES, 'ANTHROPIC_WORKSPACE_ID',
-  'JOBS_REFRESH_FALLBACK_MODELS', 'JOBS_CLOUD_IDENTITY_CLIENT_ID', 'IDENTITY_ENDPOINT', 'IDENTITY_HEADER',
+  'JOBS_REFRESH_MODEL', 'CODEX_HOME', 'JOBS_REFRESH_JUDGE_EFFORT', 'JOBS_REFRESH_MERGE_EFFORT',
   'ENGINE_VERSION'];
 export const v2Env = env => Object.fromEntries(V2_ENV.filter(k => env[k] !== undefined).map(k => [k, env[k]]));
 
@@ -53,18 +51,22 @@ async function execCommand(cmd, args, { cwd, env, capture = true, allowFailure =
 }
 
 /**
- * Refresh: employee-cv's three files, then scripts/v2/run.mjs, whose exit code
- * (0/8/70) is the job's. No Blob lease (the D1 `runs` row is the idempotency
- * guard), no clone of jobs-dashboard: the image is the release.
+ * Refresh: the Codex login and employee-cv's three files, then scripts/v2/run.mjs,
+ * whose exit code (0/8/70) is the job's. No Blob lease (the D1 `runs` row is the
+ * idempotency guard), no clone of jobs-dashboard: the image is the release.
  */
-export async function refreshD1(env, { command = execCommand, cvDir = env.JOBS_EMPLOYEE_CV_ROOT ?? '/data/employee-cv' } = {}) {
+export async function refreshD1(env, { command = execCommand, cvDir = env.JOBS_EMPLOYEE_CV_ROOT ?? '/data/employee-cv',
+  login = { restore: restoreCodexLogin, store: storeCodexLogin } } = {}) {
   if (!env.EMPLOYEE_CV_SSH_KEY) throw new Error('Missing employee-cv deploy key');
   if (env.JOBS_REFRESH_NOTIFY_ENABLED === 'true' && (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID)) {
     throw new Error('Enabled notification requires Telegram credentials');
   }
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'jobs-cloud-'));
+  const codexHome = path.join(work, 'codex');
+  let restored = null;
   try {
     await fs.chmod(work, 0o700);
+    restored = await login.restore(env, codexHome);
     const cvKey = path.join(work, 'cv.key');
     await fs.writeFile(cvKey, env.EMPLOYEE_CV_SSH_KEY, { mode: 0o600 });
     await fetchCvFiles(command, { work, cvDir,
@@ -72,11 +74,12 @@ export async function refreshD1(env, { command = execCommand, cvDir = env.JOBS_E
     await fs.rm(cvKey);
     const run = await command('node', [path.join(SOURCE, 'scripts/v2/run.mjs')], {
       cwd: work, capture: false, allowFailure: true,
-      env: v2Env({ ...env, HOME: '/home/node', CLAUDE_CONFIG_DIR: path.join(work, 'claude'), JOBS_EMPLOYEE_CV_ROOT: cvDir }),
+      env: v2Env({ ...env, HOME: '/home/node', CODEX_HOME: codexHome, JOBS_EMPLOYEE_CV_ROOT: cvDir }),
     });
     console.log(`cloud_job event=v2_refresh_exit job=refresh code=${run.code}`);
     return run.code;
   } finally {
+    if (restored) await login.store(env, codexHome, restored);
     await fs.rm(work, { recursive: true, force: true });
   }
 }
@@ -107,7 +110,6 @@ export async function main(args = process.argv.slice(2), env = process.env, deps
     return 0;
   }
   if (mode !== 'refresh') throw new Error('Unknown cloud command');
-  federationConfig(env);
   const checkBackupAge = deps.checkBackupAge ?? (await import('./v2/backup.mjs')).checkBackupAge;
   await checkBackupAge(env);
   return (deps.refreshD1 ?? refreshD1)(env);

@@ -5,7 +5,7 @@
 // records each view's question, its counts and what it leaves out.
 
 systemContext jobsDashboard "SystemContext" "What does jobs-dashboard depend on, and who uses it?" {
-    include owner jobsDashboard access jobPortals claude telegram employeeCv
+    include owner jobsDashboard access jobPortals codex telegram employeeCv
     // The Worker's key fetch from Access is the Access view's question.
     exclude "jobsDashboard -> access"
     autoLayout lr
@@ -25,7 +25,7 @@ dynamic jobsDashboard "RefreshRun" "What happens during one daily refresh run?" 
     jobsDashboard.runner -> jobsDashboard.jobsDb "Reads jobs, verdicts, streaks, e-mail candidates and runs in one consistent batch"
     jobsDashboard.runner -> jobsDashboard.trackerDb "Reads the tracker; a positive status releases tracker: and fit: verdicts"
     jobsDashboard.runner -> jobPortals "Collects candidates, checks liveness, fetches ad text for new ones only"
-    jobsDashboard.runner -> claude "Judges the new candidates, 20 per tool-less JSON-schema call"
+    jobsDashboard.runner -> codex "Judges the new candidates, 20 per tool-less JSON-schema call"
     jobsDashboard.runner -> jobsDashboard.jobsDb "Commits the merged result in one batch, runs row first"
     jobsDashboard.runner -> jobsDashboard.snapshot "Puts last-run.json, then jobs.json"
     jobsDashboard.runner -> telegram "Sends the digest when the list changed, assumed delivered"
@@ -41,7 +41,7 @@ container jobsDashboard "Access" "Who can reach the Worker, and where is each ca
 container jobsDashboard "Secrets" "Where do the jobs' credentials come from, and what does each one unlock?" {
     include jobsDashboard.runner jobsDashboard.backupJob jobsDashboard.keyVault
     include jobsDashboard.jobsDb jobsDashboard.backupStore
-    include entra claude telegram employeeCv
+    include entra codex telegram employeeCv
     autoLayout tb 600 300
 }
 

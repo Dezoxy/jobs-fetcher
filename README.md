@@ -9,10 +9,9 @@ This repository is public and holds code only. Job data lives in D1/KV, secrets 
 Architecture model, views, ADRs and threat model: [docs/architecture/](docs/architecture/README.md).
 
 The refresh pipeline runs in Azure Container Apps Jobs in West Europe at
-**0.5 vCPU / 1 GiB**, using the same Claude subscription, Opus 5.5 and xhigh effort.
-An optional [Claude API fallback](docs/azure-migration.md#claude-api-fallback)
-uses workload identity federation and prepaid API credits after a failed merge.
-It is disabled until all five federation identifiers are configured.
+**0.5 vCPU / 1 GiB**. The judge is Codex (`gpt-6.2-sol`, xhigh effort) on the
+owner's ChatGPT subscription. Its [login](docs/azure-migration.md#codex-login)
+lives in Key Vault, and there is no API fallback.
 The [cutover record](docs/azure-cutover-2026-10-09.md) captures live verification;
 the [migration plan](docs/azure-migration-plan.md) records cost and sizing, and the
 [operator runbook](docs/azure-migration.md) covers release and recovery.
@@ -22,7 +21,7 @@ Azure Container Apps Job: jobs-refresh (daily at 13:00 UTC)
   fetch three employee-cv inputs (read-only deploy key)
   scripts/v2/run.mjs: load state from D1 jobs-data
     Profession + NFJ + LinkedIn + Indeed collection, LinkedIn alert-email candidates
-    liveness checks → prefetch ad text → Claude judge (JSON schema, no tools) → merge → validate
+    liveness checks → prefetch ad text → Codex judge (JSON schema, no tools) → merge → validate
     commit to D1 (one runs row per 13:00 slot) → put the snapshot into KV → Telegram diff
                          │
                          ▼

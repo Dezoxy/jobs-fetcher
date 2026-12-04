@@ -221,12 +221,12 @@ test('a missing tracker import marker is a failure, before anything is published
 test('judge failure: degraded (exit 8), committed, new candidate neither added nor ledgered', opts, async () => {
   const cf = await seeded();
   try {
-    const d = deps({ judge: async () => { throw new Error('claude unavailable'); } });
+    const d = deps({ judge: async () => { throw new Error('codex unavailable'); } });
     assert.equal(await runRefresh({ cf, deps: d, now: NOW, log: quiet }), EXIT.DEGRADED);
     const state = await loadState(cf);
     assert.equal(state.jobs.length, 20);
     assert.deepEqual(state.verdicts, {});
-    assert.match(JSON.parse(cf.kv.get('last-run.json')).warnings.join('\n'), /claude unavailable/);
+    assert.match(JSON.parse(cf.kv.get('last-run.json')).warnings.join('\n'), /codex unavailable/);
   } finally { cf.cleanup(); }
 });
 
@@ -490,7 +490,7 @@ test('loadJudgeContext reads the three employee-cv files; a missing profile fail
 });
 
 test('childEnv passes no credentials', () => {
-  assert.deepEqual(Object.keys(childEnv({ PATH: '/bin', HOME: '/h', CLOUDFLARE_API_TOKEN: 'x', TELEGRAM_BOT_TOKEN: 'y', CLAUDE_CODE_OAUTH_TOKEN: 'z' })).sort(), ['HOME', 'PATH']);
+  assert.deepEqual(Object.keys(childEnv({ PATH: '/bin', HOME: '/h', CLOUDFLARE_API_TOKEN: 'x', TELEGRAM_BOT_TOKEN: 'y', CODEX_HOME: '/z' })).sort(), ['HOME', 'PATH']);
 });
 
 // ---- validate / notify / Telegram

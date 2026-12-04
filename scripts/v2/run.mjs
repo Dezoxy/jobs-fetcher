@@ -148,7 +148,7 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
       judged = await deps.judge(withText.map(c => ({ ...c, adText: c.adText ?? '' })), await deps.context());
       if ((judged?.unjudged ?? []).length) degraded = true;
     } catch (e) {
-      warnings.push(`Az értékelő (Claude) nem futott le (${String(e?.message ?? e).slice(0, 160)}); ${fresh.length} új jelölt a következő futásra marad.`);
+      warnings.push(`Az értékelő (Codex) nem futott le (${String(e?.message ?? e).slice(0, 160)}); ${fresh.length} új jelölt a következő futásra marad.`);
       degraded = true;
       judged = null;
     }

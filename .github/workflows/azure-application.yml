@@ -27,14 +27,18 @@ jobs:
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Build Linux release image without credentials
         run: scripts/build-image.sh --tag jobs-dashboard-ci
-      - name: Verify non-root image and pinned Claude without network
+      - name: Verify non-root image and pinned Codex without network
         run: |
           source runtime/versions.env
           docker run --rm --network none --entrypoint bash \
-            --env EXPECTED_CLI="$CLAUDE_CLI_VERSION" jobs-dashboard-ci -c '
+            --env EXPECTED_CLI="$CODEX_CLI_VERSION" jobs-dashboard-ci -c '
               set -euo pipefail
               test "$(id -u)" = 1000
-              test "$(claude --version)" = "$EXPECTED_CLI (Claude Code)"
+              test "$(codex --version)" = "codex-cli $EXPECTED_CLI"
+              # The judge disables these by name, and an unknown name fails every call.
+              node -e "import(\"/app/scripts/v2/judge.mjs\").then(m => console.log(m.DISABLED_FEATURES.join(\"\\n\")))" > /tmp/disabled
+              codex features list | cut -d" " -f1 > /tmp/features
+              test -z "$(grep -vxFf /tmp/features /tmp/disabled)"
               node scripts/cloud-run.mjs --help
               /opt/indeed/bin/python -I -c "import jobspy"
               /opt/indeed/bin/python -I scripts/fetch-indeed.py --help

@@ -8,4 +8,4 @@ if [ "${1:-}" = "--help" ]; then
   exit 0
 fi
 docker build --platform linux/amd64 --build-arg "NODE_IMAGE=$NODE_IMAGE" \
-  --build-arg "CLAUDE_CLI_VERSION=$CLAUDE_CLI_VERSION" "$@" .
+  --build-arg "CODEX_CLI_VERSION=$CODEX_CLI_VERSION" "$@" .

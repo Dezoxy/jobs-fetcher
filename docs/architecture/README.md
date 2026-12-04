@@ -7,7 +7,7 @@ jobs-dashboard
 ## Purpose
 
 A private job-search dashboard for one person: a daily run collects job ads,
-has Claude judge the new ones and keeps the list; the owner reads it and
+has Codex judge the new ones and keeps the list; the owner reads it and
 tracks each job behind Cloudflare Access.
 
 The binding contract of the current (v2) architecture is
@@ -69,12 +69,13 @@ after any view change.
 - [0001 Run the refresh as an Azure Container Apps Job](decisions/0001-run-refresh-as-azure-container-apps-job.md) (accepted, amended by 0002)
 - [0002 D1 is the data plane and GitHub is code only](decisions/0002-d1-data-plane-github-code-only.md) (accepted)
 - [0003 Keep the tracker in its own D1 database](decisions/0003-tracker-in-its-own-d1-database.md) (accepted)
-- [0004 Judge with a tool-less JSON-schema Claude call, merge in code](decisions/0004-tool-less-json-schema-judge.md) (accepted)
+- [0004 Judge with a tool-less JSON-schema Claude call, merge in code](decisions/0004-tool-less-json-schema-judge.md) (accepted, amended by 0010)
 - [0005 Verify the Access JWT in the Worker as a second lock](decisions/0005-verify-access-jwt-in-worker.md) (accepted)
 - [0006 Ingest LinkedIn alert e-mails, DMARC-verified, and not No Fluff Jobs](decisions/0006-ingest-linkedin-alert-emails.md) (accepted)
 - [0007 Number releases by calendar (vYYYY.M.N)](decisions/0007-calendar-versioning.md) (accepted)
 - [0008 Release by tag, deploy by a Renovate pin bump through the guard](decisions/0008-release-by-tag-deploy-by-renovate-pin.md) (accepted)
 - [0009 Move the code to a public jobs-fetcher repository](decisions/0009-public-jobs-fetcher-repository.md) (accepted)
+- [0010 Judge with Codex on the ChatGPT subscription login](decisions/0010-codex-judge-on-subscription-login.md) (accepted)
 
 New ADR: copy [templates/adr.md](templates/adr.md) to
 `decisions/NNNN-short-title.md`. Keep this index up to date; there is

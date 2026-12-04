@@ -13,8 +13,8 @@ Nothing here authorizes billed-resource creation, secret copying or cutover.
 [Dockerfile](../Dockerfile) builds a non-root Linux/amd64 image through
 [`scripts/build-image.sh`](../scripts/build-image.sh). Tool pins live in
 [`runtime/versions.env`](../runtime/versions.env); Azure SDK dependencies are
-exact versions in package.json/package-lock.json. Claude remains the measured
-VM version, 2.1.284, with subscription OAuth, Opus 5.5 and xhigh merge effort.
+exact versions in package.json/package-lock.json. The judge runs the pinned
+Codex CLI on the ChatGPT subscription login: `gpt-6.2-sol` at xhigh effort.
 
 The [cloud runner](../scripts/cloud-run.mjs) clones dashboard main into a private
 session and verifies every executable script, package manifest and refresh
@@ -42,102 +42,56 @@ The platform allows 50 minutes including lease wait and finalization, with no
 platform retries. Ordinary refreshes retain the current/previous bundle and
 prune other bundles older than seven days under the lease.
 
-The refresh subprocess excludes Git, Telegram, registry and Blob credentials.
-Its merge wrapper receives managed identity access for the optional API fallback;
-the actual Claude subprocess excludes that access and tracker credentials. This is
+The refresh subprocess excludes the deploy key, the vault and managed identity
+access. The Codex subprocess receives only its login directory. This is
 environment hygiene, not a separate operating-system security boundary: the
-parent and merge run as the same container user.
+parent, the collectors and the judge run as the same container user.
 
-## Claude API fallback
+## Codex login
 
-The primary merge stays on subscription-authenticated Claude Code. When that
-call fails, returns an error result, returns empty text, or leaves `last-run.json`
-unchanged, `claude-merge.mjs` (removed; the v2 judge uses `scripts/claude-cli.mjs`) could retry the same
-prompt and tool workflow with prepaid Claude API credits. The default model
-order matches notification-digest: `claude-opus-5-5,claude-sonnet-5-5`.
-`JOBS_REFRESH_FALLBACK_MODELS` accepts one or two explicit Claude model IDs.
-Both attempts retain `JOBS_REFRESH_MERGE_EFFORT`; there is no second collector,
-publisher or Telegram sender. Before each fallback the four allowlisted state
-files are restored to their pre-merge bytes. Validation and the cloud parent's
-publication/delivery checkpoints remain mandatory. If every leg fails, the
-existing failure alert fires and no candidate is published.
+The judge runs `codex exec` on the owner's ChatGPT subscription
+([ADR 10](architecture/decisions/0010-codex-judge-on-subscription-login.md)).
+Codex has no long-lived subscription token: the login is a file, `auth.json`,
+which the CLI rewrites whenever it refreshes its tokens. The refresh job keeps it
+as one Key Vault secret, `jobs-codex-auth` (`codex_auth_secret_name`):
 
-Unlike digest's text-only Messages call, this merge needs Claude Code's file
-tools. The wrapper therefore obtains an Entra app assertion and lets Claude
-Code's built-in federation exchange and refresh its short-lived Anthropic
-tokens throughout the tool loop. There is no stored API key. The subscription
-process receives only subscription OAuth; the fallback process receives only
-the federation identifiers and app assertion. Neither gets the managed identity
-endpoint/header, tracker, Git, registry or Telegram credentials. Inherited
-API keys, bearer tokens, routing variables and Anthropic profiles are discarded.
-The Anthropic profile directory is isolated under the private per-run Claude
-directory. These are environment controls, not a new OS isolation boundary.
+1. `cloud-run.mjs` reads the secret with the runner identity and writes it into
+   a private per-run `CODEX_HOME`.
+2. The judge's `codex` process receives `PATH`, `HOME`, `LANG` and `CODEX_HOME`
+   and nothing else. No API key can reach it, so a call cannot move to paid API
+   billing. Terraform also rejects `OPENAI_API_KEY`, `CODEX_API_KEY` and
+   `CODEX_ACCESS_TOKEN` in `secret_names`.
+3. After the run, a changed `auth.json` is stored back as a new secret version,
+   but only when the vault still holds the version the run started from.
 
-The whole refresh still has the 35-minute active-work deadline and lease-loss
-fencing. A fallback starts only while that execution remains alive: reaching
-the hard deadline kills the whole process tree rather than starting another
-model. There are at most two API legs per merge attempt, and the existing
-`JOBS_REFRESH_MERGE_ATTEMPTS` no-output retry remains. Structured `cloud_merge`
-logs record model, fallback status, exit, input/output tokens and the CLI's
-reported `cost_usd`; the subscription's reported cost is not an API charge.
-Provider error bodies and credentials are not logged.
+There is no fallback. When the login stops working the judge logs
+`reason=auth`, the run finishes degraded (exit 8), the new candidates wait for
+the next run and the failure alert fires. `codex_login event=stored` marks a
+refresh that was saved. `reason=codex_login_not_stored` means a refreshed login
+was lost, and the next run will most likely need a new one. Judge lines record
+model, exit and input/output tokens; the subscription reports no cost.
 
-### Configure and activate
+This login is a credential for the whole ChatGPT account, not only for model
+calls. It belongs to this job alone: never put the `auth.json` of another
+machine or job in the vault, because whichever copy refreshes first invalidates
+the other.
 
-No federation identifiers means the fallback is disabled. A partial or malformed
-set fails the refresh before it acquires the state lease. Backup and recovery
-commands do not require Claude federation. All five required values belong in
-the reviewed nonsecret `app_env` map, never `secret_names`:
+### Seed or replace the login
 
-```hcl
-ANTHROPIC_FEDERATION_RULE_ID   = "fdrl_REPLACE_WITH_RULE_ID"
-ANTHROPIC_ORGANIZATION_ID      = "REPLACE_WITH_CONSOLE_ORGANIZATION_UUID"
-ANTHROPIC_SERVICE_ACCOUNT_ID   = "svac_REPLACE_WITH_SERVICE_ACCOUNT_ID"
-ANTHROPIC_FEDERATION_AUDIENCE  = "api://REPLACE_WITH_AUDIENCE_APP_ID"
-ANTHROPIC_FEDERATION_TENANT_ID = "REPLACE_WITH_ENTRA_TENANT_ID"
-# Optional when the federation rule is bound to one workspace:
-ANTHROPIC_WORKSPACE_ID        = "wrkspc_REPLACE_WITH_WORKSPACE_ID"
+On a trusted machine, with a login nothing else uses:
+
+```bash
+export CODEX_HOME="$(mktemp -d)"
+codex login --device-auth -c cli_auth_credentials_store=file
+az keyvault secret set --vault-name JOBS_VAULT --name jobs-codex-auth \
+  --file "$CODEX_HOME/auth.json" --content-type application/json --output none
+rm -rf "$CODEX_HOME"; unset CODEX_HOME
 ```
 
-Use the same two-hop Entra setup as
-[notification-digest](https://github.com/Dezoxy/notification-digest/blob/main/docs/azure-migration.md#claude-api-fallback-workload-identity-federation):
-managed identity -> audience app -> Anthropic. A direct managed identity
-assertion lasts roughly 24 hours and exceeded Anthropic's issuer lifetime
-limit during digest setup. The intermediate app assertion lasts about an hour.
-
-1. Configure a dedicated Claude workspace/service account/rule with a monthly
-   spend limit, or explicitly approve sharing digest's workspace and cap.
-   Sharing also lets this workload consume digest's remaining budget. API
-   processing uses Anthropic's configured residency and retention; placing
-   Azure resources in West Europe does not guarantee EU inference residency.
-2. On the chosen Entra audience app (identifier URI `api://APP_ID`, access token
-   version 2), add one federated identity credential with issuer
-   `https://login.microsoftonline.com/TENANT_ID/v2.0`, subject equal to the
-   **jobs-dashboard-runner principal ID**, and audience
-   `api://AzureADTokenExchange`. Do not add the backup identity or a wildcard.
-   Anthropic's rule must match the audience app's service principal and its
-   bare application-ID audience, as in the digest setup. Adding this trust is
-   an explicit access-control change; neither a code merge nor an image deploy
-   performs it.
-3. After merging/releasing the implementation, prepare an operator Terraform
-   plan from main with these `app_env` values. Review it and obtain explicit
-   apply authorization. The normal image-only deployment guard deliberately
-   rejects environment changes; do not weaken it for this activation. Also
-   synchronize the reviewed configuration to `AZURE_TERRAFORM_VARS_JSON` in
-   `azure-production` so future image releases see the same desired state.
-4. Smoke-test the pinned release's real Claude Code federation in an isolated
-   execution with a tiny prompt and file output, subscription OAuth absent,
-   no publishing and no notifications. This is a billed API call and requires
-   authorization. A successful token exchange alone does not prove the CLI's
-   tool workflow. Require valid structured CLI output and expected file bytes.
-5. Authorize one production refresh, then verify `cloud_merge fallback=true`,
-   validation, completed Blob state, GitHub acceptance, live dashboard data
-   and the intended notification outcome. A successful subscription run does
-   not exercise fallback. Do not deliberately exhaust the account to test it.
-
-To disable fallback, remove the five identifiers and optional workspace value
-through the same reviewed configuration/apply path. Keep subscription OAuth and
-the schedules intact. No Anthropic credential needs copying into Key Vault.
+Do this before `jobs_enabled`, and again whenever a run reports `reason=auth`.
+Storing a new version while a refresh is running is safe: that run keeps yours.
+Adding the login and its role assignment is not an image-only change, so the
+automatic deploy refuses it; apply that plan once by hand.
 
 ## Checks and release
 
@@ -190,8 +144,8 @@ before choosing globally unique names. Runtime, backup and backend use separate
 resource groups/accounts in West Europe. The Blob endpoints are publicly
 network-reachable but require Entra authentication; anonymous blob access and
 Shared Key are disabled. No private endpoint/NAT gateway is added at this scale.
-EU resources store job/application history; GitHub, Cloudflare, Claude and
-Telegram remain external processors as before.
+EU resources store job/application history; GitHub, Cloudflare, OpenAI and
+Telegram are external processors.
 
 Bootstrap a separate remote Terraform backend only after explicit authorization.
 The reviewed backend must have a private `terraform-state` container, Shared Key
@@ -244,6 +198,7 @@ Import the two existing private SSH keys through protected local files using
 public and needs no registry credential (ADR 9). Verify all
 referenced secrets before enabling jobs; Manual jobs can resolve secrets during creation.
 Never print key/token values or put them in Terraform arguments.
+The judge's login is seeded separately ([Codex login](#codex-login)).
 
 The migration used a Manual pilot with a separate identity, read-only dashboard
 key and `jobs-pilot` state container. Its completed validation is recorded in

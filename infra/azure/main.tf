@@ -11,6 +11,10 @@ locals {
   cloud_env = {
     JOBS_CLOUD_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.runner.client_id
   }
+  # Only the refresh job runs the judge, so only it is told where the Codex login is.
+  refresh_env = {
+    JOBS_CLOUD_CODEX_AUTH_SECRET_URL = "${azurerm_key_vault.jobs.vault_uri}secrets/${var.codex_auth_secret_name}"
+  }
   # Secrets the backup job may read. CLOUDFLARE_API_TOKEN (when mapped) lets the
   # backup export both D1 databases.
   backup_secret_names = [for name in ["JOBS_TRACKER_CLIENT_ID", "JOBS_TRACKER_CLIENT_SECRET", "CLOUDFLARE_API_TOKEN"] : name if contains(keys(var.secret_names), name)]
@@ -61,6 +65,15 @@ resource "azurerm_user_assigned_identity" "runner" {
 resource "azurerm_role_assignment" "secrets" {
   scope                = azurerm_key_vault.jobs.id
   role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.runner.principal_id
+}
+
+# The refresh job stores the Codex login back as a new version when the CLI
+# refreshed it: write access to that one secret, read access to the rest.
+resource "azurerm_role_assignment" "codex_auth" {
+  count                = var.jobs_enabled ? 1 : 0
+  scope                = "${azurerm_key_vault.jobs.id}/secrets/${var.codex_auth_secret_name}"
+  role_definition_name = "Key Vault Secrets Officer"
   principal_id         = azurerm_user_assigned_identity.runner.principal_id
 }
 
@@ -128,7 +141,7 @@ resource "azurerm_container_app_job" "jobs" {
       command = ["node", "/app/scripts/cloud-run.mjs"]
       args    = [each.key]
       dynamic "env" {
-        for_each = merge(var.app_env, local.cloud_env, each.key == "backup" ? local.backup_env : {})
+        for_each = merge(var.app_env, local.cloud_env, each.key == "backup" ? local.backup_env : local.refresh_env)
         content {
           name  = env.key
           value = env.value
@@ -150,5 +163,5 @@ resource "azurerm_container_app_job" "jobs" {
     }
   }
   tags       = local.tags
-  depends_on = [azurerm_role_assignment.secrets, azurerm_role_assignment.backup_writer, azurerm_role_assignment.backup_secrets]
+  depends_on = [azurerm_role_assignment.secrets, azurerm_role_assignment.codex_auth, azurerm_role_assignment.backup_writer, azurerm_role_assignment.backup_secrets]
 }

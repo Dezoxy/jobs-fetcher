@@ -11,7 +11,6 @@ variables {
   alert_email                 = "test@example.com"
   budget_start_date           = "2026-10-01T00:00:00Z"
   secret_names = {
-    CLAUDE_CODE_OAUTH_TOKEN    = "oauth"
     EMPLOYEE_CV_SSH_KEY        = "cv-read"
     JOBS_TRACKER_CLIENT_ID     = "tracker-id"
     JOBS_TRACKER_CLIENT_SECRET = "tracker-secret"
@@ -50,7 +49,6 @@ run "backup_gets_cloudflare_token_only_when_mapped" {
     jobs_enabled = true
     image        = "ghcr.io/dezoxy/jobs-fetcher@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     secret_names = {
-      CLAUDE_CODE_OAUTH_TOKEN    = "oauth"
       EMPLOYEE_CV_SSH_KEY        = "cv-read"
       JOBS_TRACKER_CLIENT_ID     = "tracker-id"
       JOBS_TRACKER_CLIENT_SECRET = "tracker-secret"
@@ -61,7 +59,7 @@ run "backup_gets_cloudflare_token_only_when_mapped" {
   }
   assert {
     condition     = toset([for e in azurerm_container_app_job.jobs["backup"].template[0].container[0].env : e.name if e.secret_name != null]) == toset(["JOBS_TRACKER_CLIENT_ID", "JOBS_TRACKER_CLIENT_SECRET", "CLOUDFLARE_API_TOKEN"])
-    error_message = "Backup reads only the tracker and Cloudflare secrets; never Claude, Telegram or deploy keys."
+    error_message = "Backup reads only the tracker and Cloudflare secrets; never Telegram or deploy keys."
   }
   assert {
     condition     = contains([for e in azurerm_container_app_job.jobs["refresh"].template[0].container[0].env : e.name], "CLOUDFLARE_API_TOKEN")
@@ -93,38 +91,63 @@ run "schedules_require_enabled_jobs" {
   expect_failures = [var.schedules_enabled]
 }
 
-run "partial_claude_federation_is_rejected" {
+run "only_refresh_reaches_the_codex_login" {
   command = plan
   variables {
-    app_env = { ANTHROPIC_FEDERATION_RULE_ID = "fdrl_test" }
+    jobs_enabled = true
+    image        = "ghcr.io/dezoxy/jobs-fetcher@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
-  expect_failures = [var.app_env]
+  assert {
+    condition     = contains([for e in azurerm_container_app_job.jobs["refresh"].template[0].container[0].env : e.name], "JOBS_CLOUD_CODEX_AUTH_SECRET_URL")
+    error_message = "The refresh job needs the location of its Codex login."
+  }
+  assert {
+    condition     = !contains([for e in azurerm_container_app_job.jobs["backup"].template[0].container[0].env : e.name], "JOBS_CLOUD_CODEX_AUTH_SECRET_URL")
+    error_message = "The backup job never runs the judge and must not be pointed at the Codex login."
+  }
+  assert {
+    condition     = length(azurerm_role_assignment.codex_auth) == 1 && azurerm_role_assignment.codex_auth[0].role_definition_name == "Key Vault Secrets Officer"
+    error_message = "The runner gets one write assignment, for its own Codex login."
+  }
+  assert {
+    condition     = alltrue([for job in azurerm_container_app_job.jobs : length(setintersection(toset([for e in job.template[0].container[0].env : e.name]), toset(["ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"]))) == 0])
+    error_message = "No Claude configuration and no API key may reach either job."
+  }
 }
 
-run "complete_claude_federation_needs_no_api_secret" {
+run "foundation_grants_no_write_access_to_the_vault" {
   command = plan
-  variables {
-    app_env = {
-      ANTHROPIC_FEDERATION_RULE_ID   = "fdrl_test"
-      ANTHROPIC_ORGANIZATION_ID      = "11111111-1111-1111-1111-111111111111"
-      ANTHROPIC_SERVICE_ACCOUNT_ID   = "svac_test"
-      ANTHROPIC_FEDERATION_AUDIENCE  = "api://22222222-2222-2222-2222-222222222222"
-      ANTHROPIC_FEDERATION_TENANT_ID = "33333333-3333-3333-3333-333333333333"
-    }
+  assert {
+    condition     = length(azurerm_role_assignment.codex_auth) == 0
+    error_message = "Before jobs are enabled nothing may write to the vault."
   }
 }
 
-run "static_claude_fallback_credentials_are_rejected" {
+run "the_codex_login_is_never_an_environment_variable" {
   command = plan
   variables {
     secret_names = {
-      CLAUDE_CODE_OAUTH_TOKEN    = "oauth"
       EMPLOYEE_CV_SSH_KEY        = "cv-read"
       JOBS_TRACKER_CLIENT_ID     = "tracker-id"
       JOBS_TRACKER_CLIENT_SECRET = "tracker-secret"
       TELEGRAM_BOT_TOKEN         = "telegram-bot"
       TELEGRAM_CHAT_ID           = "telegram-chat"
-      ANTHROPIC_API_KEY          = "forbidden-api-key"
+      CODEX_AUTH_JSON            = "jobs-codex-auth"
+    }
+  }
+  expect_failures = [var.secret_names]
+}
+
+run "api_credentials_are_rejected" {
+  command = plan
+  variables {
+    secret_names = {
+      EMPLOYEE_CV_SSH_KEY        = "cv-read"
+      JOBS_TRACKER_CLIENT_ID     = "tracker-id"
+      JOBS_TRACKER_CLIENT_SECRET = "tracker-secret"
+      TELEGRAM_BOT_TOKEN         = "telegram-bot"
+      TELEGRAM_CHAT_ID           = "telegram-chat"
+      OPENAI_API_KEY             = "forbidden-api-key"
     }
   }
   expect_failures = [var.secret_names]

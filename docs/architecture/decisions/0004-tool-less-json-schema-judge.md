@@ -8,6 +8,10 @@ Accepted
 
 Live since the v2 switch on 2026-11-24.
 
+Amended by [10. Judge with Codex on the ChatGPT subscription login](0010-codex-judge-on-subscription-login.md):
+Codex replaces Claude and the API fallback is gone. The text below records the
+original decision.
+
 ## Context
 
 In v1, `refresh-run.sh` started a Claude agent with shell access and

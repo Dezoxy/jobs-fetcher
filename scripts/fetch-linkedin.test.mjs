@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { backoffMs, collectLinkedIn, fetchWithRetry, parseCards } from './fetch-linkedin.mjs';
+import { backoffMs, collectLinkedIn, fetchWithRetry, parseCards, titleMatcher } from './fetch-linkedin.mjs';
 
 const card = id => ({ jobId: String(id), title: 'Cloud Engineer', company: 'Example',
   location: 'Budapest, Hungary', posted: '2026-10-11' });
@@ -41,6 +41,38 @@ test('overlap with earlier queries never looks like broken paging', async () => 
   assert.equal(exitCode, 5);
   assert.equal(document.queries[1].fresh, 0);
   assert.ok(document.truncatedQueries.every(query => query.paging === false));
+});
+
+test('a title matches when every part of the query starts a word in it', () => {
+  const group = titleMatcher('(devops OR platform OR cloud OR infrastructure) engineer');
+  assert.equal(group('Senior Cloud Engineer'), true);
+  assert.equal(group('Software Engineer'), false);
+  assert.equal(group('Cloud Architect'), false);
+  const phrase = titleMatcher('(site reliability OR sre)');
+  assert.equal(phrase('Site Reliability Engineer'), true);
+  assert.equal(phrase('SRE (m/f/d)'), true);
+  assert.equal(phrase('Pressure Vessel Designer'), false);
+  assert.equal(titleMatcher('architect')('Lead Solution Architects'), true);
+  assert.equal(titleMatcher('architect')(''), false);
+});
+
+test('a cap that cut off only the body-text tail is recorded, not a coverage failure', async () => {
+  const titled = (start, lastMatch) => page(start).map((c, i) => ({ ...c,
+    title: start + i <= lastMatch ? 'Solution Architect' : 'Senior Software Engineer' }));
+  const tail = await collectLinkedIn({ ...options, queries: ['architect'],
+    async fetchPage(q, window, start) { return titled(start, 17); } });
+  assert.equal(tail.exitCode, 0);
+  assert.equal(tail.document.linkedinAlerts.length, 100);
+  assert.deepEqual(tail.document.truncatedQueries, []);
+  assert.deepEqual(tail.document.queries, [{ q: 'architect', window: 'r93600', got: 100, fresh: 100,
+    hitCeiling: true, tailOnly: true }]);
+
+  // A title match inside the last three pages means wanted ads reached the ceiling.
+  const real = await collectLinkedIn({ ...options, queries: ['architect'],
+    async fetchPage(q, window, start) { return titled(start, 70); } });
+  assert.equal(real.exitCode, 5);
+  assert.deepEqual(real.document.truncatedQueries, [{ q: 'architect', window: 'r93600', paging: false }]);
+  assert.equal(real.document.queries[0].tailOnly, undefined);
 });
 
 test('partial HTTP failure retains usable rows and raises degraded coverage above the row threshold', async () => {

@@ -113,11 +113,15 @@ const LOCATION = "Budapest, Hungary";
 
 // 10 cards/page; start=100 returns 0, so 100 is the endpoint's hard ceiling
 // per query — the same shape as Profession's 15-item RSS cap, and the same
-// mitigation: many narrow queries rather than one broad one. Hitting it here
-// is now a genuine defect rather than a tolerable one (see TIME_WINDOWS), so
-// a cap exits non-zero while preserving collected rows.
+// mitigation: many narrow queries rather than one broad one. A cap that cut
+// off title matches is a genuine defect (see TIME_WINDOWS) and exits non-zero
+// while preserving collected rows; one that cut off only the body-text tail
+// does not (see titleMatcher).
 const PAGE_SIZE = 10;
 const MAX_START = 90;
+// A capped query whose last title match sits before this position lost only its
+// tail (see titleMatcher): the last three pages held no ad the query names.
+const TAIL_START = MAX_START + PAGE_SIZE - 3 * PAGE_SIZE;
 // Pacing and 429 handling. On 2026-11-25 three of six queries still failed with
 // HTTP 429 after 4.8 s and 9.6 s waits from Azure's egress, so pages are spaced
 // further apart, a page retries with exponential backoff (or the server's
@@ -166,6 +170,29 @@ export function parseCards(html) {
 }
 
 const jitter = (ms, random = Math.random) => ms + Math.floor(random() * 1000);
+
+/**
+ * Does a card's title name what the query asks for? Parenthesised OR groups are
+ * alternatives, everything else must be present, and a term must start a word.
+ *
+ * The endpoint ranks title matches first and fills the rest of the 100 with ads
+ * that only mention the term in their body. Measured 2026-09-11 (`architect`:
+ * title matches at positions 0-8 of 100) and again 2026-12-04 (8 title matches,
+ * all within positions 0-17 of 94; `devops`: positions 0-6 of the first 20).
+ * So the position of the last title match says what a cap cut off: body-text
+ * padding when the matches ended long before the ceiling, wanted ads when they
+ * ran up to it. A Hungarian title the endpoint matched semantically
+ * ("Platformmérnök") does not count here, which errs towards the padding
+ * reading; a query with no title match at all stays a full cap for that reason.
+ */
+export function titleMatcher(q) {
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const factors = [...q.matchAll(/\(([^)]*)\)|(\S+)/g)]
+    .map((m) => (m[1] ?? m[2]).split(/\s+OR\s+/).map((s) => s.trim()).filter(Boolean))
+    .filter((alternatives) => alternatives.length)
+    .map((alternatives) => new RegExp(`(?<!\\p{L})(?:${alternatives.map(escape).join("|")})`, "iu"));
+  return (title) => factors.length > 0 && factors.every((re) => re.test(title ?? ""));
+}
 
 /** Wait before retry `attempt` (1-based): Retry-After seconds if given, else exponential. */
 export function backoffMs(attempt, retryAfter, random = Math.random) {
@@ -232,8 +259,9 @@ export async function collectLinkedIn({ queries = LINKEDIN_QUERIES, fetchPage = 
         if (cards.length === 0) return;            // exhausted this query
         entry.got += cards.length;
         if (start === MAX_START && cards.length === PAGE_SIZE) entry.hitCeiling = true;
-        for (const c of cards) {
+        for (const [i, c] of cards.entries()) {
           entry.ids.add(c.jobId);
+          if (entry.matches(c.title)) entry.lastMatch = start + i;
           if (rows.has(c.jobId)) continue;
           entry.fresh++;
           rows.set(c.jobId, {
@@ -259,7 +287,8 @@ export async function collectLinkedIn({ queries = LINKEDIN_QUERIES, fetchPage = 
 
   for (const q of queries) {
     for (const window of TIME_WINDOWS) {
-      const entry = { q, window, next: 0, got: 0, fresh: 0, hitCeiling: false, ids: new Set(), error: null };
+      const entry = { q, window, next: 0, got: 0, fresh: 0, hitCeiling: false, ids: new Set(), error: null,
+        matches: titleMatcher(q), lastMatch: -1 };
       entries.push(entry);
       await runQuery(entry);
       await pause(jitter(QUERY_DELAY_MS));
@@ -281,15 +310,16 @@ export async function collectLinkedIn({ queries = LINKEDIN_QUERIES, fetchPage = 
     }
   }
 
-  for (const { q, window, got, fresh, hitCeiling, ids, error, resumed } of entries) {
+  for (const { q, window, got, fresh, hitCeiling, ids, error, resumed, lastMatch } of entries) {
     if (error) failures.push(`${q} [${window}]: ${error}`);
-    // Every cap is severe now. When there were two windows this had a tolerable
-    // case — a 7-day pass that capped only cost some row a lastSeen bump. That
-    // pass is gone (and the "tolerable" reading of it turned out to be wrong
-    // anyway: it cost 13 live ads their refresh). What is left is the discovery
-    // pass, and a cap there means an ad published inside the window was
-    // dropped and nothing downstream will ever see it.
-    // A ceiling hit has two very different causes and they need different
+    // A cap is severe when it cut off ads the query names: the discovery pass is
+    // the only search pass, so such an ad is dropped here (LinkedIn's alert
+    // e-mails, ADR 6, are the one other way in). Until 2026-12-04 every cap
+    // counted as that, and the alert fired on most busy weekdays (11-26, 11-27,
+    // 12-03, 12-04) for `architect`, whose title matches end near position 20.
+    // A cap whose last title match sits before TAIL_START lost body-text padding
+    // only: it is recorded per query (`tailOnly`) and is not a coverage failure.
+    // A severe ceiling hit has two very different causes and they need different
     // fixes, so name which one this is instead of making a human diff the log.
     //
     // If `start=` were ever ignored, every page would return page 1 again: the
@@ -300,10 +330,11 @@ export async function collectLinkedIn({ queries = LINKEDIN_QUERIES, fetchPage = 
     // row-count threshold to approximate, and it is exact rather than
     // statistical, which is why refresh-run.sh's JOBS_REFRESH_BROWSE_MIN_ROWS
     // no longer has to carry it (see the note there).
-    if (hitCeiling) {
-      truncated.push({ q, window, paging: ids.size <= PAGE_SIZE && got >= MAX_START + PAGE_SIZE });
-    }
-    perQuery.push({ q, window, got, fresh, hitCeiling, ...(resumed ? { resumed: true } : {}) });
+    const paging = ids.size <= PAGE_SIZE && got >= MAX_START + PAGE_SIZE;
+    const tailOnly = hitCeiling && !paging && lastMatch >= 0 && lastMatch < TAIL_START;
+    if (hitCeiling && !tailOnly) truncated.push({ q, window, paging });
+    perQuery.push({ q, window, got, fresh, hitCeiling, ...(tailOnly ? { tailOnly: true } : {}),
+      ...(resumed ? { resumed: true } : {}) });
   }
 
   const allFailed = failures.length === queries.length * TIME_WINDOWS.length;
@@ -325,7 +356,7 @@ export async function collectLinkedIn({ queries = LINKEDIN_QUERIES, fetchPage = 
 
 export async function main(argv = process.argv.slice(2)) {
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('fetch-linkedin.mjs [-o FILE] — daily discovery, 26-hour lookback; exits 4 on total failure, 5 on partial/capped coverage');
+    console.log('fetch-linkedin.mjs [-o FILE] — daily discovery, 26-hour lookback; exits 4 on total failure, 5 on partial coverage or a cap that cut off title matches');
     return 0;
   }
   if (argv.length && (argv.length !== 2 || argv[0] !== '-o' || !argv[1])) throw new Error('Expected -o FILE or --help');
@@ -338,10 +369,11 @@ export async function main(argv = process.argv.slice(2)) {
     `fetch-linkedin: queries=${LINKEDIN_QUERIES.length}x${TIME_WINDOWS.length} ` +
     `rows=${linkedinAlerts.length} lookback_hours=${LOOKBACK_HOURS} state=${auth.linkedin.state}` +
     (truncated.length ? ` truncated=${truncated.length}` : "") +
+    (perQuery.some((query) => query.tailOnly) ? ` tail_capped=${perQuery.filter((query) => query.tailOnly).length}` : "") +
     (failures.length ? ` failed=${failures.length}` : ""));
-  for (const { q, window, got, fresh, hitCeiling } of perQuery) {
+  for (const { q, window, got, fresh, hitCeiling, tailOnly } of perQuery) {
     console.log(`  ${String(got).padStart(3)} seen ${String(fresh).padStart(3)} new  ` +
-      `[${window}] ${q}${hitCeiling ? "  <-- CAPPED" : ""}`);
+      `[${window}] ${q}${tailOnly ? "  <-- capped, tail only" : hitCeiling ? "  <-- CAPPED" : ""}`);
   }
   for (const t of truncated) {
     if (t.paging) {

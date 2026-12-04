@@ -272,8 +272,11 @@ LinkedIn discovery uses **26 hours** (`f_TPR=r93600`), with job-ID deduplication
 across queries and the merge's existing IDs/history preservation. This closes
 the systematic gap a 12-hour lookback would leave on daily runs. It does not
 recover an entirely missed day and cannot remove LinkedIn's 100-result query
-ceiling. Caps, repeated-page regressions and partial query failures retain usable
-rows but exit 5, becoming collection exit 8 after validation/publication. Total
+ceiling. Caps that cut off title matches, repeated-page regressions and partial
+query failures retain usable rows but exit 5, becoming collection exit 8 after
+validation/publication. Since 2026-12-04 a cap whose last title match sits before
+the last three result pages counts as having lost only body-text matches: it is
+recorded per query (`tailOnly`, log field `tail_capped`) and exits 0. Total
 query failure exits 4 and blocks the refresh. Saved discovery diagnostics include
 `lookbackHours`, `queryFailures` and `truncatedQueries`; the filter preserves them
 for the merge to include coverage problems in the run summary. The collapse threshold

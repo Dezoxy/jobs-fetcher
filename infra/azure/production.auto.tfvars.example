@@ -8,18 +8,11 @@ monthly_budget = 5
 jobs_enabled = false
 schedules_enabled = false
 image = ""
-# Optional Claude API fallback: copy these into your reviewed app_env only after
-# federation and a workspace spend limit are configured. All five or none.
-# ANTHROPIC_FEDERATION_RULE_ID = "fdrl_REPLACE_WITH_RULE_ID"
-# ANTHROPIC_ORGANIZATION_ID = "REPLACE_WITH_CONSOLE_ORGANIZATION_UUID"
-# ANTHROPIC_SERVICE_ACCOUNT_ID = "svac_REPLACE_WITH_SERVICE_ACCOUNT_ID"
-# ANTHROPIC_FEDERATION_AUDIENCE = "api://REPLACE_WITH_AUDIENCE_APP_ID"
-# ANTHROPIC_FEDERATION_TENANT_ID = "REPLACE_WITH_ENTRA_TENANT_ID"
-# ANTHROPIC_WORKSPACE_ID = "wrkspc_REPLACE_WITH_WORKSPACE_ID" # optional for a single-workspace rule
-# JOBS_REFRESH_FALLBACK_MODELS = "claude-opus-5-5,claude-sonnet-5-5"
+# The judge's Codex login is the vault secret "jobs-codex-auth" (codex_auth_secret_name).
+# It is not listed below: the refresh job reads and rewrites it itself. Seed it
+# before jobs_enabled (docs/azure-migration.md "Codex login").
 # Names only. Values are copied separately into the dedicated vault.
 secret_names = {
-  CLAUDE_CODE_OAUTH_TOKEN = "jobs-claude-oauth-token"
   EMPLOYEE_CV_SSH_KEY = "jobs-employee-cv-deploy-key"
   JOBS_TRACKER_CLIENT_ID = "jobs-tracker-client-id"
   JOBS_TRACKER_CLIENT_SECRET = "jobs-tracker-client-secret"

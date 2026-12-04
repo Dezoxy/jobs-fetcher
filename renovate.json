@@ -46,11 +46,11 @@
   ],
   "customManagers": [
     {
-      "description": "Claude Code CLI pinned for the refresh image.",
+      "description": "Codex CLI pinned for the refresh image.",
       "customType": "regex",
       "managerFilePatterns": ["/^runtime\\/versions\\.env$/"],
-      "matchStrings": ["(?:^|\\n)CLAUDE_CLI_VERSION=(?<currentValue>\\S+)"],
-      "depNameTemplate": "@anthropic-ai/claude-code",
+      "matchStrings": ["(?:^|\\n)CODEX_CLI_VERSION=(?<currentValue>\\S+)"],
+      "depNameTemplate": "@openai/codex",
       "datasourceTemplate": "npm"
     },
     {

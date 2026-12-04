@@ -12,7 +12,7 @@ Blob lease/bundle state machine, and lets a Claude agent with shell access edit
 the 1.4 MB file. That produced "remote history diverged" stalls, "merge is
 deploy" breakage, silent no-op merges, a prompt-injection surface and manual
 backfills. v2 makes GitHub code-only, D1 the single data store, merge rules
-deterministic code, and Claude a tool-less, schema-constrained judge.
+deterministic code, and the model a tool-less, schema-constrained judge.
 
 ## Owner decisions (2026-11-24)
 
@@ -27,7 +27,8 @@ deterministic code, and Claude a tool-less, schema-constrained judge.
 - A dead ad the owner touched (any tracker status, or `Mentett`) is **closed**
   (`closed` set once), kept, status unchanged, no `dead:` verdict. Only an
   untouched feed row is deleted and ledgered `dead:liveness`.
-- Claude: subscription CLI first, federated API fallback, no tools, JSON schema.
+- Codex: the subscription CLI on its own login, no fallback, no tools, JSON schema
+  (ADR 10; Claude until 2026-12).
 - Indeed Hungary (via JobSpy) is a live source from cutover.
 - Cutover without a side-by-side comparison. After cutover `public/data` is
   deleted from `main`; git history is kept.
@@ -55,7 +56,7 @@ Azure Container Apps Job jobs-refresh (13:00 UTC, parallelism 1, stateless)
     4. filter           vetoes.mjs + ledgerLookup (existing)
     5. liveness         check-liveness.mjs (existing, on a materialised jobs.json)
     6. prefetch         ad text for NEW candidates only (scripts/v2/prefetch.mjs)
-    7. judge            scripts/v2/judge.mjs → Claude, no tools, JSON schema, batches
+    7. judge            scripts/v2/judge.mjs → Codex, no tools, JSON schema, batches
     8. merge            scripts/v2/merge.mjs (pure, deterministic, tested)
     9. validate         validate.mjs on the materialised result
    10. commit           one D1 batch (idempotent per slot) + SNAPSHOT KV put
@@ -241,24 +242,27 @@ judge(candidates, context) → Promise<{ verdicts, model, judgeVersion, unjudged
 summarize(stats, kept, warnings) → Promise<{ summary, warnings }>   // Hungarian, plain text, ≤1200 chars
 ```
 
-The judge sees ad text as data only: no tools, no MCP, `--json-schema`, batches of
+The judge sees ad text as data only: no tools, no MCP, `--output-schema`, batches of
 at most 20 candidates. An invalid or missing answer for a candidate leaves it
 unjudged (retried next run), never kept by default.
 
 Details (`scripts/v2/judge.mjs`, prompts in `docs/judge-prompt.md`):
 
-- One `claude --print` per batch with `--system-prompt <judge prompt> --json-schema
-  <schema> --tools "" --strict-mcp-config --mcp-config '{"mcpServers":{}}'
-  --permission-mode default --no-session-persistence --output-format json`, in an
-  empty temp cwd. Context and candidates go on **stdin**, candidates as one
-  `<candidates_json>` block with `<`/`>` JSON-escaped. Flags verified against CLI
-  2.1.328 (`--help`) and the pinned 2.1.284 binary.
-- Env: `ANTHROPIC_MODEL` (required), `JOBS_REFRESH_JUDGE_EFFORT` (else
-  `JOBS_REFRESH_MERGE_EFFORT`, else `high`), `CLAUDE_CONFIG_DIR` (required). Auth
-  and fallback are `scripts/claude-cli.mjs` (shared with the v1 merge):
-  subscription first, then each `JOBS_REFRESH_FALLBACK_MODELS` model via
-  federation; only CLI failures fall back, an unparseable answer does not. When
-  every leg fails for a batch, the remaining batches are not attempted (unjudged).
+- One `codex exec` per batch with `--skip-git-repo-check --ephemeral
+  --ignore-user-config --ignore-rules --sandbox read-only --output-schema <file>
+  --json`, `web_search=disabled`, file-backed credentials, the judge prompt as
+  `developer_instructions`, and `--disable` for every feature that lets the
+  agent act (`DISABLED_FEATURES`: shell, exec, browser, computer use, apps,
+  plugins, memories), in an empty temp cwd. Context and candidates go on
+  **stdin**, candidates as one `<candidates_json>` block with `<`/`>`
+  JSON-escaped. Flags verified against the pinned codex-cli 0.172.0; an unknown
+  `--disable` name is a hard error, and CI checks the names against the image.
+- Env: `JOBS_REFRESH_MODEL` (required, a `gpt-*` id), `JOBS_REFRESH_JUDGE_EFFORT`
+  (else `JOBS_REFRESH_MERGE_EFFORT`, else `high`), `CODEX_HOME` (the login; set by
+  `cloud-run.mjs`, the CLI's default otherwise). `scripts/codex-cli.mjs` runs the
+  call and reduces the JSONL event stream to one result. There is no second leg:
+  a failed call is logged with a reason (`auth`, `usage_limit`, `cli_exit`, …)
+  and the remaining batches are not attempted (unjudged).
 - Code validation per verdict: id from the batch and answered once, `category` in
   the jobs.json vocabulary (`CATEGORIES`), `type` Employee|Contract, integer
   salaries 100000–10000000 with lo ≤ hi, `reason` null iff keep, else
@@ -363,8 +367,10 @@ and a "↻ újrafeladás" marker in the Telegram digest.
 Azure entry: `cloud-run.mjs refresh` with `JOBS_DATA_PLANE=d1` fetches the two
 employee-cv files (CV deploy key) into `JOBS_EMPLOYEE_CV_ROOT`, then runs
 `scripts/v2/run.mjs` with an allowlisted env (D1/KV, Telegram, collector switches,
-the judge's Claude settings; never the deploy keys, v1 tracker credentials or Blob
-configuration) and exits with its code. No Blob lease, no clone of this repo, no
+the judge's model settings and `CODEX_HOME`; never the deploy keys, the managed
+identity, the vault or v1 tracker credentials) and exits with its code. It
+restores the Codex login from Key Vault before the run and stores a refreshed
+one back afterwards (`scripts/codex-auth.mjs`, ADR 10). No Blob lease, no clone of this repo, no
 `verifyCode`. Without `JOBS_DATA_PLANE=d1` the v1 refresh is unchanged.
 
 Snapshot field names stay camelCase: column `repost_of` is `repostOf` in

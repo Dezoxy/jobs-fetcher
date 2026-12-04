@@ -1,21 +1,22 @@
-// The v2 judge: Claude as a tool-less, schema-constrained classifier
+// The v2 judge: Codex as a tool-less, schema-constrained classifier
 // (docs/architecture-v2.md "Judge contract"; prompts in docs/judge-prompt.md).
 //
-// Each batch is one `claude --print` with no tools, no MCP servers, the default
-// permission mode, a JSON schema, and the untrusted ad text on stdin inside a
+// Each batch is one `codex exec` with its tools disabled, a read-only sandbox,
+// no user config, a JSON schema, and the untrusted ad text on stdin inside a
 // delimited JSON block (never in argv). Every returned verdict is re-validated
 // here; anything invalid leaves that candidate unjudged (retried next run),
 // never kept by default.
 //
-// Claude CLI flags confirmed against `claude --help` 2.1.328 locally and the
-// pinned production binary 2.1.284 (runtime/versions.env) on 2026-11-24.
+// Codex CLI flags confirmed against codex-cli 0.172.0 (runtime/versions.env) on
+// 2026-12-03: an unknown --disable name is a hard error, so an upgrade that
+// renames a tool feature fails the call instead of silently re-enabling it.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { failureReason, invokeClaude, runWithFallback, usageFields } from '../claude-cli.mjs';
+import { codexEnv, failureReason, invokeCodex, usageFields } from '../codex-cli.mjs';
 import { capText } from './prefetch.mjs';
 
 export const MAX_BATCH = 20;
@@ -25,10 +26,13 @@ export const SALARY_MAX = 10000000;
 const DESCRIPTION_MAX = 1500;
 const BENCHMARK_MAX = 160;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const MODEL = /^claude-[a-z0-9][a-z0-9.-]*$/;
+const MODEL = /^gpt-[a-z0-9][a-z0-9.-]*$/;
 const REASON = /^fit:[a-z0-9][a-z0-9:._-]{0,79}$/;
 const CANDIDATE_ID = /^(?:li|pr|nfj|in)-[A-Za-z0-9._-]{1,200}$/;
-const EMPTY_MCP = '{"mcpServers":{}}';
+// Everything that lets the agent act: without these it can only answer. Verified
+// with a canary file: the model could not read its own working directory.
+export const DISABLED_FEATURES = Object.freeze(['shell_tool', 'unified_exec', 'browser_use', 'computer_use',
+  'apps', 'plugins', 'memories']);
 
 // The vocabulary already in public/data/jobs.json (2026-11-24); the UI keys
 // priority and demotion on these exact strings.
@@ -86,12 +90,19 @@ const sha12 = text => createHash('sha256').update(text).digest('hex').slice(0, 1
 export const judgeVersionOf = (prompt, schema) => sha12(prompt + JSON.stringify(schema));
 export const JUDGE_VERSION = judgeVersionOf(PROMPTS.judge, VERDICT_SCHEMA);
 
-/** argv for one call; invokeClaude appends `--output-format json`, the prompt goes on stdin. */
-export function buildArgs({ model, effort, systemPrompt, schema }) {
-  return ['--print', '--model', model, '--effort', effort,
-    '--system-prompt', systemPrompt, '--json-schema', JSON.stringify(schema),
-    '--tools', '', '--strict-mcp-config', '--mcp-config', EMPTY_MCP,
-    '--permission-mode', 'default', '--no-session-persistence'];
+/**
+ * argv for one call; invokeCodex wraps it in `codex exec … --json -` and the
+ * candidates go on stdin. The prompt is the developer message (a JSON string is
+ * a valid TOML string), so it outranks anything inside the untrusted data.
+ */
+export function buildArgs({ model, effort, systemPrompt, schemaFile }) {
+  return ['--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+    '--sandbox', 'read-only', '--model', model,
+    '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=disabled',
+    '-c', 'cli_auth_credentials_store=file', // the login is CODEX_HOME/auth.json, never an OS keyring
+    '-c', `developer_instructions=${JSON.stringify(systemPrompt)}`,
+    ...DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
+    '--output-schema', schemaFile];
 }
 
 // JSON.stringify never escapes '<' or '>', so a literal "</candidates_json>" in
@@ -121,9 +132,8 @@ export function renderBatchInput(batch, context) {
 }
 
 export function parseStructured(result) {
-  if (result?.structured_output && typeof result.structured_output === 'object') return result.structured_output;
-  if (typeof result?.result !== 'string') return null;
-  const text = result.result.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, '$1');
+  if (typeof result?.text !== 'string') return null;
+  const text = result.text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, '$1');
   try {
     const value = JSON.parse(text);
     return value && typeof value === 'object' ? value : null;
@@ -161,30 +171,27 @@ export function validateVerdict(v, candidate) {
 }
 
 function settings(env) {
-  const model = env.ANTHROPIC_MODEL;
-  if (!MODEL.test(model ?? '')) throw new Error('judge requires ANTHROPIC_MODEL (a claude-* model id)');
+  const model = env.JOBS_REFRESH_MODEL;
+  if (!MODEL.test(model ?? '')) throw new Error('judge requires JOBS_REFRESH_MODEL (a gpt-* model id)');
   const effort = env.JOBS_REFRESH_JUDGE_EFFORT ?? env.JOBS_REFRESH_MERGE_EFFORT ?? 'high';
   if (!EFFORTS.includes(effort)) throw new Error(`Invalid judge effort ${effort}`);
-  if (!env.CLAUDE_CONFIG_DIR) throw new Error('judge requires CLAUDE_CONFIG_DIR');
   return { model, effort };
 }
 
-// One structured call with subscription-first / federated fallback. Never logs
-// prompt, output or stderr. → { ok, payload, model } (ok: the CLI produced a result).
-async function callClaude({ event, label, systemPrompt, schema, input, env, invoke, assertion, log, timeoutMs, cwd }) {
-  const { model: primary, effort } = settings(env);
-  let payload = null; let used = null;
-  const outcome = await runWithFallback(env, primary, async (model, childEnv, fallback) => {
-    const { code, result } = await invoke(buildArgs({ model, effort, systemPrompt, schema }), childEnv, cwd,
-      { input, timeoutMs });
-    const success = code === 0 && result?.type === 'result' && !result.is_error;
-    if (success) { payload = parseStructured(result); used = model; }
-    log(`${event} event=${success ? 'success' : 'failure'} ${label} model=${model} fallback=${fallback}` +
-      (success ? (payload ? '' : ' output=invalid_json') : ` reason=${failureReason(code, result)}`) +
-      ` exit=${code} ${usageFields(result)}`);
-    return { success, code };
-  }, { assertion, log, event });
-  return { ok: outcome.success, payload, model: used };
+// One structured call on the subscription login; there is no second leg. Never
+// logs prompt, output or stderr. → { ok, payload, model } (ok: the CLI produced a result).
+async function callCodex({ event, label, systemPrompt, schema, input, env, invoke, log, timeoutMs, cwd }) {
+  const { model, effort } = settings(env);
+  const schemaFile = path.join(cwd, 'schema.json');
+  await fsp.writeFile(schemaFile, JSON.stringify(schema));
+  const { code, result } = await invoke(buildArgs({ model, effort, systemPrompt, schemaFile }), codexEnv(env), cwd,
+    { input, timeoutMs });
+  const ok = code === 0 && result?.completed === true;
+  const payload = ok ? parseStructured(result) : null;
+  log(`${event} event=${ok ? 'success' : 'failure'} ${label} model=${model}` +
+    (ok ? (payload ? '' : ' output=invalid_json') : ` reason=${failureReason(code, result)}`) +
+    ` exit=${code} ${usageFields(result)}`);
+  return { ok, payload, model: ok ? model : null };
 }
 
 const isoDay = /^\d{4}-\d{2}-\d{2}$/;
@@ -192,11 +199,11 @@ const isoDay = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * judge(candidates, context) → { verdicts, model, judgeVersion, unjudged }
  * `unjudged`: ids with no valid verdict this run (retry next run). `model`: the
- * model(s) that produced the verdicts, comma-joined in order of first use, or
- * null when no call succeeded. Throws only on configuration errors.
+ * model that produced the verdicts, or null when no call succeeded. Throws only
+ * on configuration errors.
  */
 export async function judge(candidates, context, {
-  env = process.env, invoke = invokeClaude, assertion, log = console.log,
+  env = process.env, invoke = invokeCodex, log = console.log,
   timeoutMs = 10 * 60000, batchSize = MAX_BATCH,
 } = {}) {
   const text = name => typeof context?.[name] === 'string' && context[name].trim();
@@ -214,8 +221,7 @@ export async function judge(candidates, context, {
   const result = { verdicts: [], model: null, judgeVersion: JUDGE_VERSION, unjudged };
   if (!valid.length) return result;
   settings(env); // fail fast on configuration, before any call
-  const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'jobs-judge-')); // no CLAUDE.md, no project settings
-  const models = [];
+  const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'jobs-judge-')); // no AGENTS.md, no project settings
   try {
     const batches = [];
     for (let i = 0; i < valid.length; i += size) batches.push(valid.slice(i, i + size));
@@ -223,14 +229,14 @@ export async function judge(candidates, context, {
     for (const [n, batch] of batches.entries()) {
       const ids = batch.map(c => c.id);
       if (broken) { unjudged.push(...ids); continue; }
-      const call = await callClaude({ event: 'judge', label: `batch=${n + 1}/${batches.length} size=${batch.length}`,
+      const call = await callCodex({ event: 'judge', label: `batch=${n + 1}/${batches.length} size=${batch.length}`,
         systemPrompt: PROMPTS.judge, schema: VERDICT_SCHEMA, input: renderBatchInput(batch, context),
-        env, invoke, assertion, log, timeoutMs, cwd });
+        env, invoke, log, timeoutMs, cwd });
       if (!call.ok) {
-        // Every leg failed: stop spending on this run; the rest stays unjudged.
+        // The call failed: stop calling on this run; the rest stays unjudged.
         broken = true; unjudged.push(...ids); continue;
       }
-      if (call.model && !models.includes(call.model)) models.push(call.model);
+      result.model = call.model;
       const byId = new Map(batch.map(c => [c.id, c]));
       const answers = Array.isArray(call.payload?.verdicts) ? call.payload.verdicts : [];
       const counts = new Map();
@@ -253,11 +259,10 @@ export async function judge(candidates, context, {
   } finally {
     await fsp.rm(cwd, { recursive: true, force: true });
   }
-  result.model = models.length ? models.join(',') : null;
   return result;
 }
 
-const FALLBACK_SUMMARY = 'Ehhez a futáshoz nem készült szöveges értékelés (a Claude-hívás nem sikerült); a számokat és a figyelmeztetéseket lásd az értesítésben.';
+const FALLBACK_SUMMARY = 'Ehhez a futáshoz nem készült szöveges értékelés (a Codex-hívás nem sikerült); a számokat és a figyelmeztetéseket lásd az értesítésben.';
 
 /**
  * summarize(stats, kept, warnings) → { summary, warnings }
@@ -265,7 +270,7 @@ const FALLBACK_SUMMARY = 'Ehhez a futáshoz nem készült szöveges értékelés
  * it returns a fixed Hungarian line and appends a warning.
  */
 export async function summarize(stats, kept, warnings = [], {
-  env = process.env, invoke = invokeClaude, assertion, log = console.log, timeoutMs = 5 * 60000,
+  env = process.env, invoke = invokeCodex, log = console.log, timeoutMs = 5 * 60000,
 } = {}) {
   const outWarnings = (Array.isArray(warnings) ? warnings : []).filter(w => typeof w === 'string');
   const keptRows = Array.isArray(kept) ? kept : [];
@@ -282,10 +287,10 @@ export async function summarize(stats, kept, warnings = [], {
   let cwd = null;
   try {
     cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'jobs-summary-'));
-    const call = await callClaude({ event: 'summary', label: `kept=${keptRows.length}`,
+    const call = await callCodex({ event: 'summary', label: `kept=${keptRows.length}`,
       systemPrompt: PROMPTS.summary, schema: SUMMARY_SCHEMA,
       input: `<run_json>\n${dataJson(data)}\n</run_json>\n\nWrite the summary.`,
-      env, invoke, assertion, log, timeoutMs, cwd });
+      env, invoke, log, timeoutMs, cwd });
     const text = typeof call.payload?.summary === 'string' ? call.payload.summary.trim() : '';
     if (!call.ok || !text) throw new Error('no summary');
     // Sanitise rather than fail: the validator rejects '<', Telegram gets it verbatim.
@@ -294,7 +299,7 @@ export async function summarize(stats, kept, warnings = [], {
     return { summary, warnings: outWarnings };
   } catch {
     log('summary event=fallback reason=no_valid_summary');
-    return { summary: FALLBACK_SUMMARY, warnings: [...outWarnings, 'A futás összefoglalóját nem sikerült Claude-dal megírni; rögzített szöveg került a helyére.'] };
+    return { summary: FALLBACK_SUMMARY, warnings: [...outWarnings, 'A futás összefoglalóját nem sikerült Codexszel megírni; rögzített szöveg került a helyére.'] };
   } finally {
     if (cwd) await fsp.rm(cwd, { recursive: true, force: true });
   }

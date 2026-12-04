@@ -3,7 +3,7 @@
 ### Purpose
 
 jobs-dashboard is a private job-search dashboard for one person. Once a day it
-collects job ads from four portals, has Claude judge the new ones against the
+collects job ads from four portals, has Codex judge the new ones against the
 owner's target roles, merges the result into one list and tells the owner
 what changed. The owner reads the list and records a status per job in the
 dashboard. The list shows where the owner is applying while employed, so it
@@ -18,7 +18,7 @@ contract, with every schema and rule, is
 The owner signs in through Cloudflare Access and reads the dashboard; a
 Telegram digest arrives after each run that changed the list. The runner
 collects from the job portals, reads the owner's target roles and salary
-benchmarks from the private `employee-cv` repository and asks Claude for a
+benchmarks from the private `employee-cv` repository and asks Codex for a
 verdict on each new ad.
 
 ![System context: what jobs-dashboard depends on, and who uses it](embed:SystemContext)
@@ -57,7 +57,7 @@ with an allowlisted environment. The run:
 4. collects from Profession, No Fluff Jobs, LinkedIn guest search, Indeed
    Hungary (JobSpy) and the LinkedIn ids from alert e-mails, filters them
    through the ledger and vetoes, and checks the liveness of recent rows;
-5. fetches ad text for new candidates only and has Claude judge them
+5. fetches ad text for new candidates only and has Codex judge them
    ([ADR 4](../decisions/0004-tool-less-json-schema-judge.md));
 6. merges in code, applies the removal guard (at most `max(5, 20%)` of the
    probed rows) and validates the materialised snapshot;
@@ -89,9 +89,9 @@ LinkedIn DMARC verdict counts, and only job ids are kept
 
 Each job resolves its secrets from Key Vault by name at start, through its own
 managed identity. The runner and the backup job share one Cloudflare API token
-with D1 and KV edit rights for the whole account. The Claude subscription
-token is the judge's first path; the API fallback authenticates with a token
-from Entra ID through workload identity federation, so no API key is stored.
+with D1 and KV edit rights for the whole account. The judge's Codex login is
+one more vault secret, which the runner reads and rewrites itself (ADR 10).
+There is no API fallback, and no API key is stored.
 The [threat model](02-threat-model.md) lists what each credential exposes.
 
 ![Secrets view: where the jobs' credentials come from, and what each unlocks](embed:Secrets)
@@ -121,7 +121,7 @@ exercised.
 
 D1 is in the EU jurisdiction. Workers KV has no jurisdiction setting, so the
 snapshot of the job list is not held to the EU. Ad text, target roles and
-salary benchmarks are processed by Anthropic, and the digest sits in Telegram's
+salary benchmarks are processed by OpenAI, and the digest sits in Telegram's
 cloud.
 
 ![Deployment view: where it runs, and what fails together](embed:Deployment)

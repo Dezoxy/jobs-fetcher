@@ -394,9 +394,9 @@ Production moved from the systemd timer on `01-myapps-vm` to Azure in the
 Its pinned release must match the executable checkout. The cloud parent handles
 durable checkpoints, commits, remote publication and Telegram delivery;
 `refresh-run.sh` prepares/validates data with its own publish and notification
-flags disabled. The merge wrapper keeps subscription OAuth primary and can
-[fall back to federated Claude API credentials](azure-migration.md#claude-api-fallback)
-after failure. Each Claude process receives only its selected authentication,
+flags disabled. The judge runs Codex on the subscription
+[login kept in Key Vault](azure-migration.md#codex-login), with no fallback.
+The Codex process receives only that login,
 with no managed identity, Git, tracker or Telegram credentials in its environment.
 The VM path keeps its existing behavior. The activation/recovery procedure is in
 [azure-migration.md](azure-migration.md); enabling fallback requires a separate

@@ -6,13 +6,13 @@
 owner = person "Owner" "Looks for a job: reviews the dashboard, marks jobs in the tracker and reads the Telegram digest."
 
 jobPortals = softwareSystem "Job Portals" "Profession.hu, No Fluff Jobs, LinkedIn (guest endpoints and job-alert e-mails) and Indeed Hungary. Their pages are untrusted input." "External"
-claude = softwareSystem "Claude" "Anthropic's model. Judges each new ad as a tool-less, JSON-schema call: subscription first, API as the fallback." "External"
+codex = softwareSystem "Codex" "OpenAI's agent CLI and model. Judges each new ad as a tool-less, JSON-schema call on the owner's ChatGPT subscription." "External"
 telegram = softwareSystem "Telegram" "Bot API. Carries the change digest to the owner's chat." "External"
 employeeCv = softwareSystem "employee-cv" "Private repository with the owner's target roles and salary benchmarks." "Existing System"
 
 access = softwareSystem "Cloudflare Access" "Zero Trust application in front of the dashboard hostname. Signs the owner in and forwards each request with a signed JWT assertion. Managed in the separate Cloudflare Terraform repository." "Existing System,Internet-exposed"
 emailRouting = softwareSystem "Cloudflare Email Routing" "Receives mail for the alert address, prepends its own Authentication-Results (SPF, DKIM, DMARC) and hands the message to the Worker." "Existing System,Internet-exposed"
-entra = softwareSystem "Microsoft Entra ID" "Issues managed-identity tokens. The Claude API fallback trusts them through workload identity federation." "External"
+entra = softwareSystem "Microsoft Entra ID" "Issues the jobs' managed-identity tokens for Key Vault and the backup account." "External"
 
 github = softwareSystem "GitHub" "The public Dezoxy/jobs-fetcher repository and its Actions workflows. Holds code only since v2; no job data. The private jobs-dashboard repository is the archive (ADR 9)." "External"
 ghcr = softwareSystem "GitHub Container Registry" "Registry for the refresh image ghcr.io/dezoxy/jobs-fetcher, tagged vYYYY.M.N and deployed by digest." "External"

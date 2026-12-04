@@ -5,7 +5,7 @@
 // cutover step 4 (2026-11-25).
 // docs/architecture-v2.md is the binding contract for every name used here.
 
-jobsDashboard = softwareSystem "jobs-dashboard" "Collects job ads every day, has Claude judge the new ones, keeps the list and the owner's tracker, and shows both behind Cloudflare Access." {
+jobsDashboard = softwareSystem "jobs-dashboard" "Collects job ads every day, has Codex judge the new ones, keeps the list and the owner's tracker, and shows both behind Cloudflare Access." {
 
     ui = container "Dashboard UI" "The page the owner reads: filters, archive, tracker statuses. Static files served by the Workers assets layer without running the Worker, so Access is their only lock." "HTML, JavaScript (public/)" "Layer Edge,Web UI"
     worker = container "Worker" "Serves /data/* from the snapshot and /api/tracker from D1, after its own Access JWT check; its email() handler turns verified LinkedIn alerts into candidate ids. src/worker.js, src/access.js, src/email.js." "Cloudflare Worker, JavaScript" "Layer Edge"
@@ -14,7 +14,7 @@ jobsDashboard = softwareSystem "jobs-dashboard" "Collects job ads every day, has
     trackerDb = container "Tracker" "D1 jobs-tracker: the owner's per-job status (saved, applied, ignored, ...). Separate so restoring job data never rewinds the owner's clicks." "Cloudflare D1 (SQLite), EU jurisdiction" "Layer Data,Database"
     snapshot = container "Snapshot" "KV jobs-snapshot: jobs.json and last-run.json exactly as the runner rendered them. The Worker streams them unparsed." "Cloudflare Workers KV" "Layer Data,Storage"
 
-    runner = container "Refresh Runner" "Container Apps Job jobs-refresh, daily 13:00 UTC, stateless. cloud-run.mjs refresh starts scripts/v2/run.mjs: collect, prefetch, judge, merge, validate, commit, notify." "Node.js, Python (JobSpy), Claude CLI" "Layer Runtime"
+    runner = container "Refresh Runner" "Container Apps Job jobs-refresh, daily 13:00 UTC, stateless. cloud-run.mjs refresh starts scripts/v2/run.mjs: collect, prefetch, judge, merge, validate, commit, notify." "Node.js, Python (JobSpy), Codex CLI" "Layer Runtime"
     backupJob = container "Backup Job" "Container Apps Job jobs-backup, daily 04:15 UTC. Exports both D1 databases to the backup account, write-once and checksum-verified. scripts/v2/backup.mjs." "Node.js" "Layer Runtime"
 
     keyVault = container "Key Vault" "Holds the jobs' credentials by name; values never enter Terraform. Resolved at job start through each job's managed identity." "Azure Key Vault, RBAC, purge protection" "Layer Data,Storage"
@@ -33,7 +33,7 @@ jobsDashboard = softwareSystem "jobs-dashboard" "Collects job ads every day, has
     backupJob -> trackerDb "Exports" "Cloudflare REST API, the same account-wide token"
     backupJob -> backupStore "Writes the nightly export to" "Blob API, backup-writer identity"
 
-    runner -> keyVault "Has its secrets resolved at start from" "Key Vault reference, runner identity"
+    runner -> keyVault "Has its secrets resolved at start from, and reads and rewrites its Codex login in" "Key Vault reference and REST, runner identity"
     backupJob -> keyVault "Has the Cloudflare token and the registry pull token resolved from" "Key Vault reference, backup-writer identity"
 }
 
@@ -45,8 +45,8 @@ owner -> jobsDashboard.ui "Reviews jobs and sets tracker statuses in" "Browser"
 
 jobsDashboard.runner -> employeeCv "Fetches the target roles and salary benchmarks from" "git over SSH, CV deploy key"
 jobsDashboard.runner -> jobPortals "Collects ads, checks liveness and fetches ad text from" "HTTPS" "Inbound across trust boundary"
-jobsDashboard.runner -> claude "Asks for a fit verdict on each new ad, 20 per call" "Claude CLI, OAuth token; API via federation"
-jobsDashboard.runner -> entra "Gets a federated token for the API fallback from" "Managed identity"
+jobsDashboard.runner -> codex "Asks for a fit verdict on each new ad, 20 per call" "Codex CLI, ChatGPT subscription login"
+jobsDashboard.runner -> entra "Gets the token that reads and rewrites its Codex login from" "Managed identity"
 jobsDashboard.runner -> telegram "Sends the digest, only when the list changed" "HTTPS, Bot API token"
 
 github -> jobsDashboard.runner "Applies the guarded image-only plan to" "Terraform over OIDC"

@@ -1,6 +1,6 @@
 # v2 judge and summary prompts
 
-Source of truth for the two Claude prompts in `scripts/v2/judge.mjs`. The text
+Source of truth for the two judge prompts in `scripts/v2/judge.mjs`. The text
 between the `BEGIN`/`END` markers is sent verbatim as the system prompt; the rest
 of this file is commentary for humans and is never sent.
 

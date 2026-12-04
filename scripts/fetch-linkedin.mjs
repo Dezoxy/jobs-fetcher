@@ -130,7 +130,7 @@ const BACKOFF_MS = 5000;        // 5, 10, 20 s (+ jitter) unless Retry-After say
 const MAX_BACKOFF_MS = 60_000;
 const COOLDOWN_MS = 90_000;     // before the one resume pass over failed queries
 // Hard ceiling for the whole collection. The Container Apps job has a 50-minute
-// replica timeout shared with the Claude judge (10-minute batches), and every
+// replica timeout shared with the Codex judge (10-minute batches), and every
 // query failing every retry would otherwise spend about 30 minutes waiting.
 // A page in flight when the budget runs out still finishes its retries (at most
 // about 3 minutes), so the step ends within roughly 15 minutes.

@@ -88,22 +88,35 @@ variable "secret_names" {
   }
   validation {
     condition = alltrue([
-      for name in ["CLAUDE_CODE_OAUTH_TOKEN", "EMPLOYEE_CV_SSH_KEY", "JOBS_TRACKER_CLIENT_ID", "JOBS_TRACKER_CLIENT_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"] : contains(keys(var.secret_names), name)
+      for name in ["EMPLOYEE_CV_SSH_KEY", "JOBS_TRACKER_CLIENT_ID", "JOBS_TRACKER_CLIENT_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"] : contains(keys(var.secret_names), name)
     ])
-    error_message = "Subscription OAuth, the employee-cv deploy key, tracker and Telegram secret references are required."
+    error_message = "The employee-cv deploy key, tracker and Telegram secret references are required."
   }
   validation {
-    condition     = length(setintersection(toset(keys(var.secret_names)), toset(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_IDENTITY_TOKEN"]))) == 0
-    error_message = "Claude API fallback uses workload identity federation; never map static API credentials or identity assertions."
+    condition     = length(setintersection(toset(keys(var.secret_names)), toset(["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]))) == 0
+    error_message = "The judge runs on the ChatGPT subscription login in codex_auth_secret_name; never map API credentials, which would switch it to paid API billing."
   }
+  validation {
+    condition     = !contains(values(var.secret_names), var.codex_auth_secret_name)
+    error_message = "The Codex login is read and rewritten by the refresh job itself; do not also map it into an environment variable."
+  }
+}
 
+variable "codex_auth_secret_name" {
+  description = "Vault secret holding the refresh job's Codex login (auth.json). The job stores a new version whenever the CLI refreshes its tokens; the value is seeded by hand and never managed by Terraform."
+  type        = string
+  default     = "jobs-codex-auth"
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9-]{1,127}$", var.codex_auth_secret_name))
+    error_message = "Azure Key Vault secret names contain only letters, digits and hyphens."
+  }
 }
 
 variable "app_env" {
   description = "Reviewed nonsecret application configuration. Keep credentials/cookies and signed URLs in secret_names."
   type        = map(string)
   default = {
-    ANTHROPIC_MODEL               = "claude-opus-5-5"
+    JOBS_REFRESH_MODEL            = "gpt-6.2-sol"
     JOBS_REFRESH_MERGE_EFFORT     = "xhigh"
     JOBS_REFRESH_LINKEDIN_ENABLED = "true"
     JOBS_REFRESH_NOTIFY_ENABLED   = "false"
@@ -115,13 +128,6 @@ variable "app_env" {
       !startswith(name, "JOBS_CLOUD_") && !contains(["JOBS_REFRESH_CLOUD", "GIT_SSH_COMMAND", "HOME", "PATH", "NODE_OPTIONS"], name)
     ])
     error_message = "Do not put credentials or cloud-managed paths in app_env; use secret_names for credentials."
-  }
-  validation {
-    condition = contains([0, 5], length([
-      for name in ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_FEDERATION_AUDIENCE", "ANTHROPIC_FEDERATION_TENANT_ID"] : name
-      if lookup(var.app_env, name, "") != ""
-    ])) && (lookup(var.app_env, "ANTHROPIC_WORKSPACE_ID", "") == "" || lookup(var.app_env, "ANTHROPIC_FEDERATION_RULE_ID", "") != "")
-    error_message = "Set all five Claude federation identifiers or none; workspace selection also requires federation."
   }
 }
 

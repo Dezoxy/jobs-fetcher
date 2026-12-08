@@ -38,7 +38,7 @@ export const V2_ENV = ['PATH', 'HOME', 'LANG', 'TZ',
   'JOBS_EMPLOYEE_CV_ROOT', 'JOBS_REFRESH_NOTIFY_ENABLED', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID',
   'JOBS_REFRESH_LINKEDIN_ENABLED', 'JOBS_REFRESH_BROWSE_MIN_ROWS', 'JOBS_INDEED_PYTHON',
   'JOBS_REFRESH_MODEL', 'CODEX_HOME', 'JOBS_REFRESH_JUDGE_EFFORT', 'JOBS_REFRESH_MERGE_EFFORT',
-  'ENGINE_VERSION'];
+  'ENGINE_VERSION', 'JOBS_REFRESH_REMOVAL_LIMIT_SLOT'];
 export const v2Env = env => Object.fromEntries(V2_ENV.filter(k => env[k] !== undefined).map(k => [k, env[k]]));
 
 async function execCommand(cmd, args, { cwd, env, capture = true, allowFailure = false } = {}) {
@@ -110,6 +110,10 @@ export async function main(args = process.argv.slice(2), env = process.env, deps
     return 0;
   }
   if (mode !== 'refresh') throw new Error('Unknown cloud command');
+  if (env.JOBS_REFRESH_REMOVAL_LIMIT_SLOT !== undefined) {
+    const { removalLimitOverride, scheduleSlot } = await import('./v2/run.mjs');
+    removalLimitOverride(env, scheduleSlot());
+  }
   const checkBackupAge = deps.checkBackupAge ?? (await import('./v2/backup.mjs')).checkBackupAge;
   await checkBackupAge(env);
   return (deps.refreshD1 ?? refreshD1)(env);

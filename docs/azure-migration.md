@@ -311,6 +311,16 @@ again. Existing ready/committed/sending states retain their original slot and
 are recovered before a new merge; no state schema or cache reset is required.
 A completed old 13:00/19:00 slot also prevents a duplicate refresh of that day.
 
+For an approved retry of an uncommitted slot, set
+`JOBS_REFRESH_REMOVAL_LIMIT_SLOT` only in that manual execution's container
+template override. Supply the original slot in exact UTC ISO format, for example
+`2026-12-08T13:00:00.000Z`. The current refresh slot must match exactly. The
+execution then allows up to 100 deletions and up to 100 known rows marked dead,
+counted separately. Leave the scheduled job template and Terraform settings
+without this variable so scheduled runs retain the normal percentage-based guard.
+Look for `v2_run event=removal_limit_override`, then `event=committed` and
+`event=published` for the same slot.
+
 LinkedIn discovery uses **26 hours** (`f_TPR=r93600`), with job-ID deduplication
 across queries and the merge's existing IDs/history preservation. This closes
 the systematic gap a 12-hour lookback would leave on daily runs. It does not

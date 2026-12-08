@@ -36,7 +36,8 @@ test('refreshD1: restores the Codex login, fetches the CV files, runs v2 with an
     return { code: 0, output: '' };
   };
   try {
-    assert.equal(await refreshD1({ ...V2, ...SECRETS, JOBS_DATA_PLANE: 'd1' }, { command, cvDir, login }), 8);
+    const removalLimitSlot = '2026-12-08T13:00:00.000Z';
+    assert.equal(await refreshD1({ ...V2, ...SECRETS, JOBS_DATA_PLANE: 'd1', JOBS_REFRESH_REMOVAL_LIMIT_SLOT: removalLimitSlot }, { command, cvDir, login }), 8);
     for (const name of CV_FILES) assert.equal(fs.readFileSync(path.join(cvDir, name), 'utf8'), `content of HEAD:${name}`);
     assert.ok(calls.some(c => c.includes('employee-cv.git')));
     assert.equal(calls.some(c => c.includes('jobs-dashboard.git')), false); // no repo clone, no verifyCode
@@ -49,6 +50,7 @@ test('refreshD1: restores the Codex login, fetches the CV files, runs v2 with an
     // The judge finds the login through CODEX_HOME; the vault and the identity stay with the parent.
     assert.equal(runEnv.CODEX_HOME, login.seen.home);
     assert.equal(runEnv.JOBS_REFRESH_MODEL, 'gpt-x');
+    assert.equal(runEnv.JOBS_REFRESH_REMOVAL_LIMIT_SLOT, removalLimitSlot);
     assert.deepEqual(login.seen.order, ['restore', 'run', 'store']);
     assert.deepEqual(login.seen.stored, { codexHome: login.seen.home, restored: { value: '{}', version: 'v1' }, exists: true });
     assert.equal(fs.existsSync(login.seen.home), false, 'the login directory is removed after the run');
@@ -88,6 +90,12 @@ test('cloud-run refresh always takes the v2 path; unknown and retired v1 command
     await assert.rejects(main([mode, '--operator-login'], { ...V2 }, deps), /Unknown cloud command/);
   }
   assert.equal(called, 2);
+});
+
+test('cloud-run rejects a mismatched override before checking backup age or starting refresh', async () => {
+  const unexpected = () => assert.fail('cloud-run started work with a mismatched override');
+  await assert.rejects(main(['refresh'], { ...V2, JOBS_REFRESH_REMOVAL_LIMIT_SLOT: '' },
+    { refreshD1: unexpected, checkBackupAge: unexpected }), /JOBS_REFRESH_REMOVAL_LIMIT_SLOT must exactly match/);
 });
 
 test('cloud-run backup exports D1 into the backup container, with the operator login only when asked', async () => {

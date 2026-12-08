@@ -59,20 +59,34 @@ export function scheduleSlot(now = new Date()) {
 
 export class RunFailure extends Error {}
 
+const ONE_RUN_REMOVAL_LIMIT = 100;
+
+export function removalLimitOverride(env, slot) {
+  const requestedSlot = env.JOBS_REFRESH_REMOVAL_LIMIT_SLOT;
+  if (requestedSlot === undefined) return undefined;
+  if (requestedSlot !== slot) {
+    throw new RunFailure(`JOBS_REFRESH_REMOVAL_LIMIT_SLOT must exactly match the current refresh slot (${slot})`);
+  }
+  return ONE_RUN_REMOVAL_LIMIT;
+}
+
 /**
  * The removal guard. A run may remove (and the sweep may call dead) at most
  * max(5, 20% of the probed rows). Returns a refusal message or null.
  */
-export function checkRemovals({ jobs, today, removed, dead }) {
+export function checkRemovals({ jobs, today, removed, dead, overrideLimit }) {
   const probed = jobs.filter(j => daysBetween(j.lastSeen, today) <= LIVENESS_RECENT_DAYS).length;
-  const limit = Math.max(REMOVAL_MIN, Math.floor(probed * REMOVAL_RATIO));
+  const limit = overrideLimit ?? Math.max(REMOVAL_MIN, Math.floor(probed * REMOVAL_RATIO));
+  const limitReason = overrideLimit === undefined
+    ? `${limit} = max(${REMOVAL_MIN}, ${REMOVAL_RATIO * 100}% of ${probed} probed)`
+    : `${limit}, one-run override`;
   const ids = new Set(jobs.map(j => j.id));
   const deadCount = (dead ?? []).filter(id => ids.has(id)).length;
   if (removed.length > limit) {
-    return `refusing to commit: the run would remove ${removed.length} rows (limit ${limit} = max(${REMOVAL_MIN}, ${REMOVAL_RATIO * 100}% of ${probed} probed))`;
+    return `refusing to commit: the run would remove ${removed.length} rows (limit ${limitReason})`;
   }
   if (deadCount > limit) {
-    return `refusing to commit: liveness marked ${deadCount} rows dead (limit ${limit} = max(${REMOVAL_MIN}, ${REMOVAL_RATIO * 100}% of ${probed} probed))`;
+    return `refusing to commit: liveness marked ${deadCount} rows dead (limit ${limitReason})`;
   }
   return null;
 }
@@ -98,6 +112,7 @@ export async function publish(cf, { jobs, runNote }) {
  */
 export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = console.log }) {
   const slot = scheduleSlot(now);
+  const overrideLimit = removalLimitOverride(env, slot);
   const today = slot.slice(0, 10);
   const ranAt = now.toISOString();
 
@@ -113,6 +128,7 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
     log(`v2_run event=already_completed slot=${slot}`);
     return EXIT.OK;
   }
+  if (overrideLimit !== undefined) log(`v2_run event=removal_limit_override slot=${slot} limit=${overrideLimit}`);
 
   // ---- 2. tracker verdicts
   const previous = renderSnapshot(state.jobs, state.lastRun?.committed_at ?? ranAt);
@@ -161,7 +177,7 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
     sourcesQueried: collection.sourcesQueried,
   });
   warnings.push(...result.warnings);
-  const refusal = checkRemovals({ jobs: state.jobs, today, removed: result.diff.removed, dead: collection.liveness?.dead });
+  const refusal = checkRemovals({ jobs: state.jobs, today, removed: result.diff.removed, dead: collection.liveness?.dead, overrideLimit });
   if (refusal) throw new RunFailure(refusal);
 
   // ---- run note (summary from the judge's summarizer, deterministic fallback)

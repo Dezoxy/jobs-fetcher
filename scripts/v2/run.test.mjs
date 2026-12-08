@@ -153,6 +153,42 @@ test('removing exactly the limit is allowed, with cleanedDeadIds in the note', o
   } finally { cf.cleanup(); }
 });
 
+test('one-run override permits 68 removals and rejects 101 removals or dead marks', opts, async () => {
+  const jobs = Array.from({ length: 110 }, (_, i) => row(i));
+  const env = { JOBS_REFRESH_REMOVAL_LIMIT_SLOT: SLOT };
+  for (const [count, tracked, refusal] of [
+    [68, false, null],
+    [101, false, /would remove 101 rows \(limit 100, one-run override\)/],
+    [101, true, /liveness marked 101 rows dead \(limit 100, one-run override\)/],
+  ]) {
+    const dead = jobs.slice(0, count).map(r => r.id);
+    const tracker = tracked ? Object.fromEntries(dead.map(id => [id, { st: 'saved', at: 'x' }])) : {};
+    const cf = await seeded(jobs, { tracker });
+    try {
+      const log = [];
+      const run = runRefresh({ cf, deps: deps({ collect: deadSweep(dead) }), now: NOW, env, log: line => log.push(line) });
+      if (refusal) {
+        await assert.rejects(run, refusal);
+        assert.deepEqual(await cf.query('jobs', 'SELECT * FROM runs'), []);
+        assert.equal(cf.kv.size, 0);
+      } else {
+        assert.equal(await run, EXIT.OK);
+        assert.deepEqual(JSON.parse(cf.kv.get('last-run.json')).cleanedDeadIds, dead);
+      }
+      assert.ok(log.includes(`v2_run event=removal_limit_override slot=${SLOT} limit=100`));
+    } finally { cf.cleanup(); }
+  }
+});
+
+test('an empty, noncanonical or mismatched override fails before run work', async () => {
+  for (const requestedSlot of ['', '2026-11-25T13:00:00Z', '2026-11-24T13:00:00.000Z']) {
+    const log = [];
+    await assert.rejects(runRefresh({ now: NOW, env: { JOBS_REFRESH_REMOVAL_LIMIT_SLOT: requestedSlot },
+      log: line => log.push(line) }), /JOBS_REFRESH_REMOVAL_LIMIT_SLOT must exactly match/);
+    assert.deepEqual(log, []);
+  }
+});
+
 test('the run note carries the image\'s engineVersion; a malformed or missing one is left out', opts, async () => {
   for (const [ENGINE_VERSION, want] of [['2026.11.3', '2026.11.3'], ['dev', 'dev'], ['v2026.11.3', undefined], [undefined, undefined]]) {
     const cf = await seeded();

@@ -129,18 +129,18 @@ cloud.
 ### Observability
 
 The jobs log to a Log Analytics workspace in West Europe (30-day retention).
-Two alert rules e-mail the owner: failures in the last 30 minutes, and a job
-with no success line for 26 hours. The Worker logs structured lines
+The Mac mini Grafana cutover uses those logs to send Telegram alerts for job
+failure, degraded collection and missed successful outputs. A publication
+marker establishes refresh freshness. Exit code 8 indicates degraded
+collection even when the refresh published. The backup writes a success
+marker after verifying the exported snapshot.
+
+After Grafana delivery is verified, Terraform retires the Azure job email
+rule and disables budget notifications. The budget remains visible in Azure
+Cost Management. See the [alerting cutover runbook](../../azure-migration.md)
+for verification and rollback. The Worker logs structured lines
 (`access_denied`, `snapshot_missing`, `email_unverified`, `email_ingested`) to
 Workers Logs.
-
-The alert queries ([monitoring.tf](../../../infra/azure/monitoring.tf)) match
-both the v1 lines and the v2 refresh exit line
-`cloud_job event=v2_refresh_exit job=refresh code=N` from
-`scripts/cloud-run.mjs`. Code 0 or 8 counts as fresh, and any non-zero code
-counts as a failure, so exit 8 (partial collection) does both, as v1's
-`collection_exit=8` did. The v2 backup still writes `cloud_job event=success`.
-Fixed in jobs-dashboard PR #69 on 2026-11-25.
 
 ### Status
 

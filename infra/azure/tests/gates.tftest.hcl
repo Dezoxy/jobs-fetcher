@@ -153,7 +153,7 @@ run "api_credentials_are_rejected" {
   expect_failures = [var.secret_names]
 }
 
-run "daily_schedules_and_failure_alert_are_aligned" {
+run "daily_schedules_are_aligned" {
   command = plan
   variables {
     jobs_enabled      = true
@@ -164,8 +164,12 @@ run "daily_schedules_and_failure_alert_are_aligned" {
     condition     = azurerm_container_app_job.jobs["refresh"].schedule_trigger_config[0].cron_expression == "0 13 * * *" && azurerm_container_app_job.jobs["backup"].schedule_trigger_config[0].cron_expression == "15 4 * * *"
     error_message = "Refresh must run once at 13:00 UTC; backup keeps its existing schedule."
   }
+}
+
+run "budget_notifications_are_disabled" {
+  command = plan
   assert {
-    condition     = strcontains(azurerm_monitor_scheduled_query_rules_alert_v2.jobs["failures"].criteria[0].query, "event=v2_refresh_exit job=refresh code=[1-9]")
-    error_message = "A non-zero v2 refresh exit line must alert as a failure."
+    condition     = alltrue([for notification in azurerm_consumption_budget_subscription.jobs.notification : !notification.enabled])
+    error_message = "The Azure budget must have no enabled email notifications."
   }
 }

@@ -172,10 +172,10 @@ terraform -chdir=infra/azure apply foundation.tfplan
 
 Review a saved local plan from merged code and apply that exact file. Plans are
 sensitive and ignored. The stack creates state/backup storage, dedicated vault,
-identities, Consumption environment, logs, disabled alerts and a five-unit
+identities, Consumption environment, logs and a five-unit
 monthly budget across the three resource groups. The amount is in subscription
-billing currency; the notification does not cap spending. No job resource exists
-until explicitly enabled.
+billing currency. The budget tracks spending with email notifications disabled.
+No job resource exists until explicitly enabled.
 
 ## Credentials and historical pilot
 
@@ -248,18 +248,61 @@ Run one production refresh and backup. Verify GitHub acceptance, eventual
 Cloudflare data propagation, tracker/history integrity and intended Telegram
 delivery. Verify backup integrity and an isolated restore. Then authorize a plan
 with `schedules_enabled=true`; refresh is `0 13 * * *` UTC, backup
-`15 4 * * *` UTC. Verify live cron settings and actual alert schema/KQL.
+`15 4 * * *` UTC. Verify live cron settings and the job signals in Azure Log Analytics.
 Observe seven days before the separate homelab retirement PR/deploy.
+
+## Job alert cutover to Grafana
+
+Grafana on the Mac mini delivers refresh and backup alerts. Azure Container Apps
+continues to send console and system logs to the jobs Log Analytics workspace.
+The Azure monthly budget remains visible in Cost Management. Both email
+notifications, at 80% and 100% of actual spend, are disabled.
+
+Before applying the Azure change, verify the Grafana queries return current data
+for both jobs, exercise failure and recovery with known events or test fixtures,
+and confirm delivery through the configured notification route. Check these
+signals against the live log schema:
+
+| Signal | What to verify |
+| --- | --- |
+| Refresh exit | `cloud_job event=v2_refresh_exit job=refresh code=8` means degraded collection. Other nonzero codes indicate a failed refresh. |
+| Application errors | `cloud_job event=failure job=refresh` includes launch exceptions and Codex login persistence failures. `cloud_job event=failure job=backup` includes job exceptions, `backup_stale` and `backup_check_failed`. The latter two can appear in the refresh job's logs. |
+| Container Apps system errors | For both jobs, verify `Type_s == "Error"` and the reasons `ContainerCrashing`, `ErrImagePull`, `ImagePullBackOff`, `JobExecutionFailed` and `BackoffLimitExceeded`. These can surface before the application emits logs. |
+| Backup success | `cloud_job event=success job=backup` follows the Blob upload, read-back verification and D1 last-success marker update. |
+
+A refresh that never starts emits no application failure event. The backup age
+check depends on the next refresh starting.
+
+Use the reviewed operator plan path with the existing production backend and
+variables. Schedule the change outside the image deployment workflow and
+coordinate the merge and apply to minimize the period when the image-only
+workflow can reject a plan containing these deletions.
+
+```bash
+terraform -chdir=infra/azure plan -out=job-alert-cutover.tfplan
+terraform -chdir=infra/azure show job-alert-cutover.tfplan
+# Apply only after Grafana delivery is verified and the plan is authorized.
+terraform -chdir=infra/azure apply job-alert-cutover.tfplan
+```
+
+The expected plan deletes
+`azurerm_monitor_scheduled_query_rules_alert_v2.jobs["failures"]` and
+`azurerm_monitor_action_group.owner`, and updates
+`azurerm_consumption_budget_subscription.jobs` in place to disable both
+notifications. The operator needs write access to the existing budget. Stop if
+the plan includes any other resource change. After apply, verify the Azure
+rule and action group are gone, both budget notifications are disabled, the
+next scheduled executions reach Log Analytics and Grafana, and the image
+deployment workflow passes its plan guard.
 
 ## Daily refresh configuration
 
 The desired production schedule is one refresh at **13:00 UTC daily** (`0 13 * * *`),
 which is 14:00 in Hungary in winter and 15:00 in summer. Backup remains at
 `15 4 * * *` UTC. Dashboard stale indicators use a **26-hour** limit, allowing the
-daily interval plus two hours. There is no freshness alert (removed November 2026):
-a refresh that never starts raises no alert; a backup over 26 hours old is reported
-by the next refresh as `cloud_job event=failure job=backup`. Failure alerts remain
-on their existing 15-minute evaluation cycle.
+daily interval plus two hours. The refresh also checks the backup age and logs a
+backup failure event if the last verified backup is over 26 hours old, missing
+or unreadable.
 
 The cloud runner uses the most recent 13:00 UTC slot as its durable completion
 key. Runs before 13:00 belong to the previous day's slot; delayed executions and

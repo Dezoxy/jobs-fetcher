@@ -124,33 +124,45 @@ test('a concurrent run that committed first turns our failed batch into already_
 const deadSweep = (ids) => async () => ({ candidates: [], liveness: { dead: ids, alive: [] },
   sourcesQueried: {}, warnings: [], degraded: false, anySource: true, emailDecided: new Set() });
 
-test('refuses to commit a run that removes more than max(5, 20% of probed rows)', opts, async () => {
+test('refuses to commit a run that removes more than max(5, 30% of probed rows)', opts, async () => {
   const cf = await seeded();
   try {
-    // 20 rows seen within 20 days -> limit max(5, 4) = 5.
-    const d = deps({ collect: deadSweep(BASE.slice(0, 6).map(r => r.id)) });
-    await assert.rejects(runRefresh({ cf, deps: d, now: NOW, log: quiet }), /would remove 6 rows \(limit 5 = max\(5, 20% of 20 probed\)\)/);
+    // 20 rows seen within 20 days -> limit max(5, 6) = 6.
+    const d = deps({ collect: deadSweep(BASE.slice(0, 7).map(r => r.id)) });
+    await assert.rejects(runRefresh({ cf, deps: d, now: NOW, log: quiet }), /would remove 7 rows \(limit 6 = max\(5, 30% of 20 probed\)\)/);
     assert.deepEqual(await cf.query('jobs', 'SELECT * FROM runs'), []);
     assert.equal(cf.kv.size, 0);
+    assert.equal((await loadState(cf)).jobs.length, BASE.length);
   } finally { cf.cleanup(); }
 });
 
 test('refuses when liveness marks too many rows dead, even if none would be deleted', opts, async () => {
-  const touched = Object.fromEntries(BASE.slice(0, 6).map(r => [r.id, { st: 'saved', at: 'x' }]));
+  const touched = Object.fromEntries(BASE.slice(0, 7).map(r => [r.id, { st: 'saved', at: 'x' }]));
   const cf = await seeded(BASE, { tracker: touched });
   try {
-    const d = deps({ collect: deadSweep(BASE.slice(0, 6).map(r => r.id)) });
-    await assert.rejects(runRefresh({ cf, deps: d, now: NOW, log: quiet }), /liveness marked 6 rows dead/);
+    const d = deps({ collect: deadSweep(BASE.slice(0, 7).map(r => r.id)) });
+    await assert.rejects(runRefresh({ cf, deps: d, now: NOW, log: quiet }), /liveness marked 7 rows dead/);
   } finally { cf.cleanup(); }
 });
 
 test('removing exactly the limit is allowed, with cleanedDeadIds in the note', opts, async () => {
   const cf = await seeded();
   try {
-    const d = deps({ collect: deadSweep(BASE.slice(0, 5).map(r => r.id)) });
+    const d = deps({ collect: deadSweep(BASE.slice(0, 6).map(r => r.id)) });
     assert.equal(await runRefresh({ cf, deps: d, now: NOW, log: quiet }), EXIT.OK);
-    assert.deepEqual(JSON.parse(cf.kv.get('last-run.json')).cleanedDeadIds, BASE.slice(0, 5).map(r => r.id));
+    assert.deepEqual(JSON.parse(cf.kv.get('last-run.json')).cleanedDeadIds, BASE.slice(0, 6).map(r => r.id));
   } finally { cf.cleanup(); }
+});
+
+test('the removal guard rounds down and keeps a minimum of five', () => {
+  for (const [probed, limit] of [[10, 5], [23, 6]]) {
+    const jobs = Array.from({ length: probed }, (_, i) => row(i));
+    const jobIds = jobs.map(j => j.id);
+    const today = SLOT.slice(0, 10);
+    assert.equal(checkRemovals({ jobs, today, removed: jobIds.slice(0, limit) }), null);
+    assert.match(checkRemovals({ jobs, today, removed: jobIds.slice(0, limit + 1) }),
+      new RegExp(`limit ${limit} = max`));
+  }
 });
 
 test('one-run override permits 68 removals and rejects 101 removals or dead marks', opts, async () => {

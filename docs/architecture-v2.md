@@ -402,7 +402,7 @@ usual; with another hash, another run owns the slot — publish its result, no
 notification, exit 0. KV order: `last-run.json`, then `jobs.json`.
 
 Guards (exit 70, nothing written): the run may remove — and liveness may mark
-dead — at most `max(5, 20% of probed rows)`, probed = rows with `lastSeen` within
+dead — at most `max(5, 30% of probed rows)`, probed = rows with `lastSeen` within
 20 days (what `check-liveness.mjs` probes); validate.mjs runs on the
 materialised snapshot and note. E-mail candidates are consumed once decided
 (ledgered, gone, vetoed, or judged) or after 7 days.

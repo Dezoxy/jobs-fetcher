@@ -59,7 +59,7 @@ with an allowlisted environment. The run:
    through the ledger and vetoes, and checks the liveness of recent rows;
 5. fetches ad text for new candidates only and has Codex judge them
    ([ADR 4](../decisions/0004-tool-less-json-schema-judge.md));
-6. merges in code, applies the removal guard (at most `max(5, 20%)` of the
+6. merges in code, applies the removal guard (at most `max(5, 30%)` of the
    probed rows) and validates the materialised snapshot;
 7. commits everything in one D1 batch whose first statement inserts the `runs`
    row, then puts `last-run.json` and `jobs.json` into KV;

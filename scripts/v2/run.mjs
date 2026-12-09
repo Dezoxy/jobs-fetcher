@@ -39,7 +39,7 @@ export const EXIT = Object.freeze({ OK: 0, DEGRADED: 8, FAILURE: 70 });
 // population a sweep can remove from, so it is the guard's denominator.
 export const LIVENESS_RECENT_DAYS = 20;
 export const REMOVAL_MIN = 5;
-export const REMOVAL_RATIO = 0.20;
+export const REMOVAL_RATIO = 0.30;
 export const EMAIL_RETRY_DAYS = 7;
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIN_LINKEDIN_ROWS = 15;
@@ -72,7 +72,7 @@ export function removalLimitOverride(env, slot) {
 
 /**
  * The removal guard. A run may remove (and the sweep may call dead) at most
- * max(5, 20% of the probed rows). Returns a refusal message or null.
+ * max(5, 30% of the probed rows). Returns a refusal message or null.
  */
 export function checkRemovals({ jobs, today, removed, dead, overrideLimit }) {
   const probed = jobs.filter(j => daysBetween(j.lastSeen, today) <= LIVENESS_RECENT_DAYS).length;

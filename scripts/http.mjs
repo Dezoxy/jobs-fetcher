@@ -50,13 +50,15 @@ const agent = new https.Agent({ keepAlive: false });
 // HTTP status is data here, not an error. Rejects only on transport failure
 // (DNS, TLS, reset, timeout), where the Error carries a real .code such as
 // ECONNRESET, unlike fetch()'s opaque "fetch failed".
-export function httpGet(url, {
+export async function httpGet(url, {
   headers = {},
   timeoutMs = 20000,
   followRedirects = true,
   maxRedirects = DEFAULT_MAX_REDIRECTS,
   _redirects = 0,
+  beforeRequest,
 } = {}) {
+  const requestTimeout = beforeRequest ? Math.min(timeoutMs, await beforeRequest()) : timeoutMs;
   return new Promise((resolve, reject) => {
     const req = https.get(url, {
       agent,
@@ -73,7 +75,7 @@ export function httpGet(url, {
           && res.headers.location && _redirects < maxRedirects) {
         res.resume(); // drain, or the socket is never freed
         resolve(httpGet(new URL(res.headers.location, url).href, {
-          headers, timeoutMs, followRedirects, maxRedirects, _redirects: _redirects + 1,
+          headers, timeoutMs, followRedirects, maxRedirects, _redirects: _redirects + 1, beforeRequest,
         }));
         return;
       }
@@ -94,10 +96,10 @@ export function httpGet(url, {
     // timeout from a connection failure by e.name when it records why a row
     // could not be decided — AbortSignal.timeout() used to supply that name.
     const timer = setTimeout(() => {
-      const e = new Error(`timeout after ${timeoutMs}ms for ${url}`);
+      const e = new Error(`timeout after ${requestTimeout}ms for ${url}`);
       e.name = "TimeoutError";
       req.destroy(e);
-    }, timeoutMs);
+    }, requestTimeout);
     req.on("close", () => clearTimeout(timer));
     req.on("error", reject);
   });

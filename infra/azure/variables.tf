@@ -116,8 +116,8 @@ variable "app_env" {
   description = "Reviewed nonsecret application configuration. Keep credentials/cookies and signed URLs in secret_names."
   type        = map(string)
   default = {
-    JOBS_REFRESH_MODEL            = "gpt-6.2-sol"
-    JOBS_REFRESH_MERGE_EFFORT     = "xhigh"
+    JOBS_REFRESH_MODEL            = "gpt-6.3-astra"
+    JOBS_REFRESH_MERGE_EFFORT     = "medium"
     JOBS_REFRESH_LINKEDIN_ENABLED = "true"
     JOBS_REFRESH_NOTIFY_ENABLED   = "false"
   }

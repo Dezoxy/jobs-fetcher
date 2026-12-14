@@ -617,7 +617,7 @@ test('subscription exhaustion: the real judge path reserves, validates and publi
     console.log(JSON.stringify({type:'turn.failed',error:{message:'You’ve hit your usage limit. Try again later.'}}));
     process.exitCode = 1;
   `, { mode: 0o700 });
-  const env = { PATH: bin, JOBS_REFRESH_MODEL: 'gpt-6.2-sol', JOBS_REFRESH_MERGE_EFFORT: 'xhigh',
+  const env = { PATH: bin, JOBS_REFRESH_MODEL: 'gpt-6.3-astra', JOBS_REFRESH_MERGE_EFFORT: 'medium',
     OPENAI_API_KEY: 'test-only', JOBS_JUDGE_API_FALLBACK_ENABLED: 'true' };
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {

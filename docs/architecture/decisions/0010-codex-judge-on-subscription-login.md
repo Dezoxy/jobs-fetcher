@@ -46,8 +46,7 @@ Option 1.
   the developer message, the schema goes in a file (`--output-schema`), and
   the candidates stay on stdin. `scripts/codex-cli.mjs` reduces the JSONL
   event stream to one result.
-- The model is `gpt-6.2-sol` (`JOBS_REFRESH_MODEL`), at the existing effort
-  settings.
+- The model is `gpt-6.3-astra` (`JOBS_REFRESH_MODEL`), at medium effort for judging and summaries.
 - The login is the vault secret `jobs-codex-auth`. `scripts/codex-auth.mjs`
   restores it into a private per-run `CODEX_HOME` and stores a changed file
   back as a new version, only if the vault still holds the version the run

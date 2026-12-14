@@ -18,7 +18,7 @@ export async function requestStructured({ key, body, timeoutMs, fetchImpl = glob
 }
 
 export function structuredBody({ event, systemPrompt, input, schema, model, effort }) {
-  if (model !== 'gpt-6.2-sol' || effort !== 'xhigh') return null;
+  if (model !== 'gpt-6.3-astra' || effort !== 'medium') return null;
   const maxTokens = event === 'judge' ? 32768 : 8192;
   const body = JSON.stringify({
     model, reasoning_effort: effort, store: false, service_tier: 'default',
@@ -26,11 +26,14 @@ export function structuredBody({ event, systemPrompt, input, schema, model, effo
     response_format: { type: 'json_schema', json_schema: { name: event, strict: true, schema } },
     max_completion_tokens: maxTokens,
   });
-  // Include schema and framing. Long-context Sol cache writes cost $5/M,
-  // output $15/M. Allow one input token per UTF-8 byte and round up.
+  // Include schema and framing. Long-context Astra cache writes cost $20/M at
+  // the default 30-minute retention, and output costs $60/M. Allow one input
+  // token per UTF-8 byte and round up.
   const bytes = Buffer.byteLength(body);
   if (bytes > 400000) return null;
-  return { body, cents: Math.ceil((bytes + 2048 + 3 * maxTokens) / 2000) };
+  const inputTokens = bytes + 2048;
+  const cents = Math.ceil((20 * inputTokens + 60 * maxTokens) / 10_000);
+  return { body, cents };
 }
 
 const MONTHLY_CENTS = 10_000;

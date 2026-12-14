@@ -11,7 +11,9 @@ Architecture model, views, ADRs and threat model: [docs/architecture/](docs/arch
 The refresh pipeline runs in Azure Container Apps Jobs in West Europe at
 **0.5 vCPU / 1 GiB**. The judge is Codex (`gpt-6.2-sol`, xhigh effort) on the
 owner's ChatGPT subscription. Its [login](docs/azure-migration.md#codex-login)
-lives in Key Vault, and there is no API fallback.
+lives in Key Vault. The [allowance fallback](docs/azure-migration.md#allowance-fallback)
+ships disabled. It has a separate $100 UTC calendar-month reservation limit.
+Azure still blocks API credentials.
 The [cutover record](docs/azure-cutover-2026-10-09.md) captures live verification;
 the [migration plan](docs/azure-migration-plan.md) records cost and sizing, and the
 [operator runbook](docs/azure-migration.md) covers release and recovery.

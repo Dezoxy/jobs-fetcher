@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { codexEnv, failureReason, invokeCodex, parseEvents, usageFields } from './codex-cli.mjs';
+import { codexEnv, failureReason, invokeCodex, MAX_OUTPUT_BYTES, parseEvents, usageFields } from './codex-cli.mjs';
 
 const line = event => JSON.stringify(event);
 const answered = [
@@ -80,4 +80,71 @@ test('a missing binary is a failed call, not a throw', async () => {
   const actual = await invokeCodex([], { PATH: '/nonexistent' }, os.tmpdir(), { input: 'x' });
   assert.equal(actual.code, 70);
   assert.equal(actual.result.completed, false);
+  assert.equal(actual.result.allowanceExhausted, false);
+});
+
+test('only a clean failed CLI process with a terminal allowance event authorizes fallback', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'jobs-codex-allowance-test-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const cli = path.join(cwd, 'codex');
+  const env = { PATH: cwd };
+  const run = async (script, timeoutMs = 0) => {
+    await fs.writeFile(cli, `#!${process.execPath}\n${script}\n`, { mode: 0o700 });
+    return invokeCodex([], env, cwd, { timeoutMs });
+  };
+  const message = 'You’ve hit your usage limit. Try again at Jan 2nd, 2027 9:05 AM.';
+  const failed = text => line({ type: 'turn.failed', error: { message: text } });
+  const terminal = failed(message);
+  const matchingError = line({ type: 'error', message });
+  const clean = [
+    line({ type: 'thread.started', thread_id: 't' }),
+    line({ type: 'turn.started' }),
+    matchingError,
+    terminal,
+  ].join('\n');
+  const split = Buffer.from(clean).indexOf(Buffer.from('’')) + 1;
+  const left = Buffer.from(clean).subarray(0, split).toString('base64');
+  const right = Buffer.from(clean).subarray(split).toString('base64');
+  const confirmed = await run(`
+    process.exitCode = 1;
+    process.stdout.write(Buffer.from('${left}', 'base64'));
+    setTimeout(() => process.stdout.write(Buffer.from('${right}', 'base64')), 30);
+  `);
+  assert.equal(confirmed.result.allowanceExhausted, true);
+  assert.equal(failureReason(confirmed.code, confirmed.result), 'usage_limit');
+
+  const writeAndExit = (output, exitCode = 1) =>
+    `process.stdout.write(${JSON.stringify(output)}); process.exitCode = ${exitCode};`;
+  for (const [label, output, exitCode, reason] of [
+    ['successful process', clean, 0, 'usage_limit'],
+    ['retry only', matchingError, 1, 'cli_exit'],
+    ['malformed JSONL', `bad json\n${terminal}`, 1, 'usage_limit'],
+    ['completed turn', `${answered}\n${terminal}`, 1, 'usage_limit'],
+    ['mixed errors', `${line({ type: 'error', message: '429 Too Many Requests' })}\n${terminal}`, 1, 'usage_limit'],
+    ['unauthorized', failed('401 Unauthorized'), 1, 'auth'],
+    ['rate limited', failed('429 Too Many Requests'), 1, 'usage_limit'],
+    ['duplicate terminal event', `${terminal}\n${terminal}`, 1, 'usage_limit'],
+    ['non-terminal failure event', `${terminal}\n${matchingError}`, 1, 'usage_limit'],
+    ['unknown event', `${line({ type: 'unknown' })}\n${terminal}`, 1, 'usage_limit'],
+    ['embedded match', failed(`request failed: ${message}`), 1, 'usage_limit'],
+    ['suffixed match', failed(`${message}\n`), 1, 'usage_limit'],
+  ]) {
+    const actual = await run(writeAndExit(output, exitCode));
+    assert.equal(actual.result.allowanceExhausted, false, label);
+    assert.equal(failureReason(actual.code, actual.result), reason, label);
+  }
+
+  const timeout = await run(`
+    process.on('SIGTERM', () => process.exit(1));
+    process.stdout.write(${JSON.stringify(clean)});
+    setInterval(() => {}, 100);
+  `, 500);
+  assert.equal(timeout.code, 1);
+  assert.equal(timeout.result.allowanceExhausted, false);
+
+  const oversized = await run(`
+    process.stdout.write(Buffer.alloc(${MAX_OUTPUT_BYTES + 1}, 32));
+    ${writeAndExit(terminal)}
+  `);
+  assert.equal(oversized.result, null);
 });

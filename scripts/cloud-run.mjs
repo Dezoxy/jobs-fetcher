@@ -38,8 +38,14 @@ export const V2_ENV = ['PATH', 'HOME', 'LANG', 'TZ',
   'JOBS_EMPLOYEE_CV_ROOT', 'JOBS_REFRESH_NOTIFY_ENABLED', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID',
   'JOBS_REFRESH_LINKEDIN_ENABLED', 'JOBS_REFRESH_BROWSE_MIN_ROWS', 'JOBS_INDEED_PYTHON',
   'JOBS_REFRESH_MODEL', 'CODEX_HOME', 'JOBS_REFRESH_JUDGE_EFFORT', 'JOBS_REFRESH_MERGE_EFFORT',
-  'ENGINE_VERSION', 'JOBS_REFRESH_REMOVAL_LIMIT_SLOT'];
-export const v2Env = env => Object.fromEntries(V2_ENV.filter(k => env[k] !== undefined).map(k => [k, env[k]]));
+  'ENGINE_VERSION', 'JOBS_REFRESH_REMOVAL_LIMIT_SLOT', 'JOBS_JUDGE_API_FALLBACK_ENABLED'];
+export function v2Env(env) {
+  const runner = Object.fromEntries(V2_ENV.filter(k => env[k] !== undefined).map(k => [k, env[k]]));
+  if (env.JOBS_JUDGE_API_FALLBACK_ENABLED === 'true' && env.OPENAI_API_KEY) {
+    runner.OPENAI_API_KEY = env.OPENAI_API_KEY;
+  }
+  return runner;
+}
 
 async function execCommand(cmd, args, { cwd, env, capture = true, allowFailure = false } = {}) {
   const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', capture ? 'pipe' : 'inherit', capture ? 'pipe' : 'inherit'] });

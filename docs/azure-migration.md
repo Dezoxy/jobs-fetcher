@@ -64,7 +64,7 @@ as one Key Vault secret, `jobs-codex-auth` (`codex_auth_secret_name`):
 3. After the run, a changed `auth.json` is stored back as a new secret version,
    but only when the vault still holds the version the run started from.
 
-There is no fallback. When the login stops working the judge logs
+Authentication failures never use the API. When the login stops working the judge logs
 `reason=auth`, the run finishes degraded (exit 8), the new candidates wait for
 the next run and the failure alert fires. `codex_login event=stored` marks a
 refresh that was saved. `reason=codex_login_not_stored` means a refreshed login
@@ -92,6 +92,40 @@ Do this before `jobs_enabled`, and again whenever a run reports `reason=auth`.
 Storing a new version while a refresh is running is safe: that run keeps yours.
 Adding the login and its role assignment is not an image-only change, so the
 automatic deploy refuses it; apply that plan once by hand.
+
+## Allowance fallback
+
+Production remains subscription-only under ADR 10. The optional candidate
+judge requires `JOBS_JUDGE_API_FALLBACK_ENABLED=true` and `OPENAI_API_KEY`.
+The key is excluded from Codex, collectors, validation and notification
+subprocesses. Terraform still blocks its injection. Activation requires a
+separate decision on credentials and private data processing. The original
+request can contain the judge profile, target roles, salary benchmarks and
+advertisements. Check provider pricing and retention before enabling it.
+
+Only confirmed allowance exhaustion on the pinned CLI can trigger a paid
+attempt. Generic quota errors, HTTP 429, authentication failures, refusals,
+timeouts and malformed output do not qualify. The request keeps GPT-6.2 Sol
+at xhigh effort, strict structured output, no tools and `store: false`.
+A model or effort change blocks fallback pending pricing review. Requests
+over 400,000 serialized UTF-8 bytes are skipped without truncation.
+
+The fetcher reserves up to $100 per UTC calendar month independently of
+other applications. It estimates one input token per request byte plus
+2,048 for framing, and budgets 32,768 completion tokens for a judge batch.
+It rounds up to cents using [long-context Sol rates](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+of $5 per million cache-write tokens and $15 per million output tokens.
+This ledger cannot see actual provider credits, renewal dates or other usage.
+
+A single conditional insert into `jobs-tracker.meta` claims each refresh slot,
+operation and batch before the network call. The `jobs-api:` markers store
+only the UTC month and cents. An ambiguous write or a month change during
+the write blocks sending. Timeouts consume the reservation. Retrying the
+same slot cannot reuse a reserved batch number, even if candidates change.
+The next slot can retry unjudged candidates. The nightly tracker backup
+includes these markers. Keep fallback off after restoring older data until
+you reconcile any later reservations with provider usage.
+
 
 ## Checks and release
 

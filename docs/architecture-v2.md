@@ -27,7 +27,7 @@ deterministic code, and the model a tool-less, schema-constrained judge.
 - A dead ad the owner touched (any tracker status, or `Mentett`) is **closed**
   (`closed` set once), kept, status unchanged, no `dead:` verdict. Only an
   untouched feed row is deleted and ledgered `dead:liveness`.
-- Codex: the subscription CLI on its own login, no fallback, no tools, JSON schema
+- Codex: the subscription CLI on its own login, no tools, JSON schema
   (ADR 10; Claude until 2026-12).
 - Indeed Hungary (via JobSpy) is a live source from cutover.
 - Cutover without a side-by-side comparison. After cutover `public/data` is
@@ -260,9 +260,14 @@ Details (`scripts/v2/judge.mjs`, prompts in `docs/judge-prompt.md`):
 - Env: `JOBS_REFRESH_MODEL` (required, a `gpt-*` id), `JOBS_REFRESH_JUDGE_EFFORT`
   (else `JOBS_REFRESH_MERGE_EFFORT`, else `high`), `CODEX_HOME` (the login; set by
   `cloud-run.mjs`, the CLI's default otherwise). `scripts/codex-cli.mjs` runs the
-  call and reduces the JSONL event stream to one result. There is no second leg:
-  a failed call is logged with a reason (`auth`, `usage_limit`, `cli_exit`, …)
-  and the remaining batches are not attempted (unjudged).
+  call and reduces the JSONL event stream to one result. The broad
+  `usage_limit` diagnostic includes ordinary rate limits. Only a recognized,
+  terminal subscription allowance failure can authorize the optional API
+  callback. An unrecovered failure leaves the remaining batches unjudged.
+- API judging preserves the developer prompt, delimited candidate input and
+  strict verdict schema. It requests no tools and sets `store: false`.
+  It may send private profile, target-role and salary context. Local verdict
+  validation and the published salary override apply on both paths.
 - Code validation per verdict: id from the batch and answered once, `category` in
   the jobs.json vocabulary (`CATEGORIES`), `type` Employee|Contract, integer
   salaries 100000–10000000 with lo ≤ hi, `reason` null iff keep, else

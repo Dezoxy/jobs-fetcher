@@ -91,7 +91,11 @@ Each job resolves its secrets from Key Vault by name at start, through its own
 managed identity. The runner and the backup job share one Cloudflare API token
 with D1 and KV edit rights for the whole account. The judge's Codex login is
 one more vault secret, which the runner reads and rewrites itself (ADR 10).
-There is no API fallback, and no API key is stored.
+Production uses only the subscription. The optional API fallback ships off
+and Terraform rejects API keys. If activated separately, a confirmed allowance
+failure can send private judge input to the API. The runner reserves the cost
+in the tracker database before sending, independently of the jobs commit.
+The local reservation limit is $100 per UTC calendar month.
 The [threat model](02-threat-model.md) lists what each credential exposes.
 
 ![Secrets view: where the jobs' credentials come from, and what each unlocks](embed:Secrets)

@@ -14,7 +14,7 @@
 //
 // Every run starts by re-putting the last committed snapshot from D1 to KV, so
 // a crash between commit and KV write heals itself on the next invocation.
-// Every durable effect is ONE D1 batch: its first statement inserts the `runs`
+// The optional paid reservation is separate. All job data lands in ONE D1 batch: its first statement inserts the `runs`
 // row, so a second commit for the same slot fails on the primary key and the
 // whole batch rolls back. The collectors (the existing v1 scripts) run in a
 // private temp directory with materialised inputs and a minimal environment:
@@ -32,6 +32,7 @@ import { loadState, readSnapshot, snapshotOf, commitStatements, renderSnapshot, 
 import { configFromEnv, createCloudflare } from './d1.mjs';
 import { fetchLinkedInDetail } from './linkedin-detail.mjs';
 import { ledgerLookup } from '../ledger.mjs';
+import { createFallback } from './allowance-api.mjs';
 import { judgeLinkedIn } from '../vetoes.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, DEGRADED: 8, FAILURE: 70 });
@@ -550,14 +551,15 @@ export async function loadJudgeContext(env, today) {
 
 // ---------------------------------------------------------------- main
 
-export function defaultDeps(env, now, log) {
+export function defaultDeps(env, now, log, cf) {
+  const fallback = createFallback({ cf, slot: scheduleSlot(now), env, log });
   return {
     collect: async (args) => collectWithScripts({ ...args, log,
       ...parseOwnerProfile(await readCvFile(env, 'profile/judge-profile.md')) }),
     // scripts/v2/prefetch.mjs and judge.mjs (architecture-v2.md "Judge
     // contract", "Prefetch"); imported lazily so this file loads without them.
     prefetch: async (candidates) => (await import('./prefetch.mjs')).prefetchAll(candidates),
-    judge: async (candidates, context) => (await import('./judge.mjs')).judge(candidates, context, { env, log }),
+    judge: async (candidates, context) => (await import('./judge.mjs')).judge(candidates, context, { env, log, fallback }),
     summarize: async (stats, kept, warnings) => (await import('./judge.mjs')).summarize(stats, kept, warnings, { env, log }),
     context: () => loadJudgeContext(env, scheduleSlot(now).slice(0, 10)),
     validate: (snapshot, runNote) => validateWithScript(snapshot, runNote, log),
@@ -568,7 +570,7 @@ export function defaultDeps(env, now, log) {
 export async function main(env = process.env, now = new Date(), log = console.log) {
   const cf = createCloudflare(configFromEnv(env));
   if (!env.SNAPSHOT_KV_ID) throw new RunFailure('SNAPSHOT_KV_ID is required for a refresh');
-  return runRefresh({ cf, deps: defaultDeps(env, now, log), now, env, log });
+  return runRefresh({ cf, deps: defaultDeps(env, now, log, cf), now, env, log });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -132,3 +132,16 @@ test('the backup age check without Cloudflare configuration reports a failure in
   await checkBackupAge({}, { log: l => lines.push(l) });
   assert.deepEqual(lines, ['cloud_job event=failure job=backup reason=backup_check_failed']);
 });
+
+test('only an opted-in runner gets API credentials, never the CLI or collector children', async () => {
+  const { childEnv } = await import('./run.mjs');
+  const { codexEnv } = await import('../codex-cli.mjs');
+  const env = { ...V2, ...SECRETS };
+  for (const flag of [undefined, 'false', 'yes', '1']) {
+    assert.equal(v2Env({ ...env, JOBS_JUDGE_API_FALLBACK_ENABLED: flag }).OPENAI_API_KEY, undefined);
+  }
+  const enabled = v2Env({ ...env, JOBS_JUDGE_API_FALLBACK_ENABLED: 'true' });
+  assert.equal(enabled.OPENAI_API_KEY, env.OPENAI_API_KEY);
+  assert.equal(childEnv(enabled).OPENAI_API_KEY, undefined);
+  assert.equal(codexEnv(enabled).OPENAI_API_KEY, undefined);
+});

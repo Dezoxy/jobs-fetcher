@@ -7,7 +7,7 @@ const opts = { skip: !hasSqlite && 'sqlite3 CLI not available' };
 const slot = '2026-12-31T13:00:00.000Z';
 const january = '2027-01-01T00:00:00.000Z';
 const call = {
-  event: 'judge', batch: 1, model: 'gpt-6.2-sol', effort: 'xhigh', schema: {},
+  event: 'judge', batch: 1, model: 'gpt-6.3-astra', effort: 'medium', schema: {},
   input: 'x', systemPrompt: 'test', timeoutMs: 1000,
 };
 const { cents } = structuredBody(call);

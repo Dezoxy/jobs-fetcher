@@ -257,8 +257,8 @@ Details (`scripts/v2/judge.mjs`, prompts in `docs/judge-prompt.md`):
   **stdin**, candidates as one `<candidates_json>` block with `<`/`>`
   JSON-escaped. Flags verified against the pinned codex-cli 0.172.0; an unknown
   `--disable` name is a hard error, and CI checks the names against the image.
-- Env: `JOBS_REFRESH_MODEL` (required, a `gpt-*` id), `JOBS_REFRESH_JUDGE_EFFORT`
-  (else `JOBS_REFRESH_MERGE_EFFORT`, else `high`), `CODEX_HOME` (the login; set by
+- Env: `JOBS_REFRESH_MODEL` (a `gpt-*` id, default `gpt-6.3-astra`), `JOBS_REFRESH_JUDGE_EFFORT`
+  (else `JOBS_REFRESH_MERGE_EFFORT`, else `medium`), `CODEX_HOME` (the login; set by
   `cloud-run.mjs`, the CLI's default otherwise). `scripts/codex-cli.mjs` runs the
   call and reduces the JSONL event stream to one result. The broad
   `usage_limit` diagnostic includes ordinary rate limits. Only a recognized,

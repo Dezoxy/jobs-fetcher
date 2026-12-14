@@ -171,9 +171,9 @@ export function validateVerdict(v, candidate) {
 }
 
 function settings(env) {
-  const model = env.JOBS_REFRESH_MODEL;
-  if (!MODEL.test(model ?? '')) throw new Error('judge requires JOBS_REFRESH_MODEL (a gpt-* model id)');
-  const effort = env.JOBS_REFRESH_JUDGE_EFFORT ?? env.JOBS_REFRESH_MERGE_EFFORT ?? 'high';
+  const model = env.JOBS_REFRESH_MODEL ?? 'gpt-6.3-astra';
+  if (!MODEL.test(model)) throw new Error('Invalid JOBS_REFRESH_MODEL (expected a gpt-* model id)');
+  const effort = env.JOBS_REFRESH_JUDGE_EFFORT ?? env.JOBS_REFRESH_MERGE_EFFORT ?? 'medium';
   if (!EFFORTS.includes(effort)) throw new Error(`Invalid judge effort ${effort}`);
   return { model, effort };
 }

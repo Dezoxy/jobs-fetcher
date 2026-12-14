@@ -9,8 +9,9 @@ This repository is public and holds code only. Job data lives in D1/KV, secrets 
 Architecture model, views, ADRs and threat model: [docs/architecture/](docs/architecture/README.md).
 
 The refresh pipeline runs in Azure Container Apps Jobs in West Europe at
-**0.5 vCPU / 1 GiB**. The judge is Codex (`gpt-6.2-sol`, xhigh effort) on the
-owner's ChatGPT subscription. Its [login](docs/azure-migration.md#codex-login)
+**0.5 vCPU / 1 GiB**. Judging and the Hungarian summary use Codex
+(`gpt-6.3-astra`, medium effort) on the owner's ChatGPT subscription. Its
+[login](docs/azure-migration.md#codex-login)
 lives in Key Vault. The [allowance fallback](docs/azure-migration.md#allowance-fallback)
 ships disabled. It has a separate $100 UTC calendar-month reservation limit.
 Azure still blocks API credentials.

@@ -68,11 +68,11 @@ cat > stdin.txt
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"judged"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":1}}'
 `, { mode: 0o700 });
-  const actual = await invokeCodex(['--model', 'gpt-6.2-sol'], { PATH: `${bin}:/bin:/usr/bin` }, cwd, { input: 'the prompt' });
+  const actual = await invokeCodex(['--model', 'gpt-6.3-astra'], { PATH: `${bin}:/bin:/usr/bin` }, cwd, { input: 'the prompt' });
   assert.equal(actual.code, 0);
   assert.equal(actual.result.completed, true);
   assert.equal(actual.result.text, 'judged');
-  assert.equal(await fs.readFile(path.join(cwd, 'argv.txt'), 'utf8'), 'exec --model gpt-6.2-sol --json -');
+  assert.equal(await fs.readFile(path.join(cwd, 'argv.txt'), 'utf8'), 'exec --model gpt-6.3-astra --json -');
   assert.equal(await fs.readFile(path.join(cwd, 'stdin.txt'), 'utf8'), 'the prompt');
 });
 

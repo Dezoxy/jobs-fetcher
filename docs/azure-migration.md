@@ -14,7 +14,7 @@ Nothing here authorizes billed-resource creation, secret copying or cutover.
 [`scripts/build-image.sh`](../scripts/build-image.sh). Tool pins live in
 [`runtime/versions.env`](../runtime/versions.env); Azure SDK dependencies are
 exact versions in package.json/package-lock.json. The judge runs the pinned
-Codex CLI on the ChatGPT subscription login: `gpt-6.2-sol` at xhigh effort.
+Codex CLI on the ChatGPT subscription login: `gpt-6.3-astra` at medium effort.
 
 The [cloud runner](../scripts/cloud-run.mjs) clones dashboard main into a private
 session and verifies every executable script, package manifest and refresh
@@ -105,16 +105,17 @@ advertisements. Check provider pricing and retention before enabling it.
 
 Only confirmed allowance exhaustion on the pinned CLI can trigger a paid
 attempt. Generic quota errors, HTTP 429, authentication failures, refusals,
-timeouts and malformed output do not qualify. The request keeps GPT-6.2 Sol
-at xhigh effort, strict structured output, no tools and `store: false`.
+timeouts and malformed output do not qualify. The request keeps GPT-6.3 Astra
+at medium effort, strict structured output, no tools and `store: false`.
 A model or effort change blocks fallback pending pricing review. Requests
 over 400,000 serialized UTF-8 bytes are skipped without truncation.
 
 The fetcher reserves up to $100 per UTC calendar month independently of
 other applications. It estimates one input token per request byte plus
 2,048 for framing, and budgets 32,768 completion tokens for a judge batch.
-It rounds up to cents using [long-context Sol rates](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
-of $5 per million cache-write tokens and $15 per million output tokens.
+It rounds up to cents using [long-context Astra rates](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+of $20 per million cache-write tokens at the default 30-minute retention and
+$60 per million output tokens.
 This ledger cannot see actual provider credits, renewal dates or other usage.
 
 A single conditional insert into `jobs-tracker.meta` claims each refresh slot,

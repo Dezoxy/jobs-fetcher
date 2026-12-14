@@ -113,6 +113,23 @@ export async function publish(cf, { jobs, runNote }) {
  */
 export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = console.log }) {
   const slot = scheduleSlot(now);
+  const started = performance.now();
+  const outcome = { collection: 'not_started', publication: 'not_started', delivery: 'not_started' };
+  let exitCode = EXIT.FAILURE;
+  try {
+    exitCode = await refreshSlot({ cf, deps, now, env, log, slot, outcome });
+    return exitCode;
+  } finally {
+    log(`v2_run event=finished slot=${slot} exit=${exitCode} collection=${outcome.collection} ` +
+      `publication=${outcome.publication} delivery=${outcome.delivery} duration_ms=${elapsed(started)}`);
+  }
+}
+
+const elapsed = start => Math.round(performance.now() - start);
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 'unknown';
+const arrayCount = value => Array.isArray(value) ? value.length : undefined;
+
+async function refreshSlot({ cf, deps, now, env, log, slot, outcome }) {
   const overrideLimit = removalLimitOverride(env, slot);
   const today = slot.slice(0, 10);
   const ranAt = now.toISOString();
@@ -123,9 +140,17 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
   if (!state.jobs.length) throw new RunFailure('jobs table is empty — run scripts/v2/import.mjs first');
 
   // Heal first: the last committed snapshot goes to KV on every run.
-  if (await publish(cf, snapshotOf(state.jobs, state.lastRun))) log(`v2_run event=republished slot=${state.lastRun.slot}`);
+  if (state.lastRun) {
+    outcome.publication = 'healing';
+    if (await publish(cf, snapshotOf(state.jobs, state.lastRun))) {
+      outcome.publication = 'republished';
+      log(`v2_run event=republished slot=${state.lastRun.slot}`);
+    }
+  }
   // ---- idempotency: a slot is committed at most once
   if (state.lastRun && state.lastRun.slot >= slot) {
+    outcome.publication = 'republished';
+    outcome.delivery = 'skipped';
     log(`v2_run event=already_completed slot=${slot}`);
     return EXIT.OK;
   }
@@ -136,7 +161,15 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
   const { verdicts: ledger } = applyTracker(state.verdicts, state.tracker, slot);
 
   // ---- 3-5. collect, filter, liveness (existing scripts on materialised inputs)
+  outcome.collection = 'started';
+  const collectStarted = performance.now();
   const collection = await deps.collect({ previous, ledger, state, env, log });
+  outcome.collection = !collection.anySource ? 'failed' : collection.degraded ? 'degraded' : 'complete';
+  for (const source of ['Profession', 'NoFluff', 'LinkedIn', 'Indeed']) {
+    logSourceHealth(log, slot, source, collection.sourceHealth?.[source] ?? {});
+  }
+  log(`v2_run event=collection slot=${slot} state=${outcome.collection} rows=${collection.candidates.length} ` +
+    `duration_ms=${elapsed(collectStarted)}`);
   const warnings = [...collection.warnings];
   let degraded = collection.degraded;
   if (!collection.anySource) throw new RunFailure('every collector failed — nothing to merge');
@@ -151,18 +184,27 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
     return true;
   });
   let judged = { verdicts: [], unjudged: [], judgeVersion: null, model: null };
+  const evaluationStarted = performance.now();
+  let prefetchMissing = 0;
+  let allowanceExhausted = false;
+  let allowanceUnrecovered = false;
   if (fresh.length) {
     let withText = fresh.map(c => ({ ...c, possibleTwins: findTwins(c, state.jobs, state.tracker) }));
     try {
       withText = await deps.prefetch(withText);
-      const missing = withText.filter(c => !c.adText).length;
-      if (missing) warnings.push(`${missing} új jelölt hirdetésszövege nem jött le; az értékelés nélküle futott.`);
+      prefetchMissing = withText.filter(c => !c.adText).length;
+      if (prefetchMissing) warnings.push(`${prefetchMissing} új jelölt hirdetésszövege nem jött le; az értékelés nélküle futott.`);
     } catch (e) {
+      prefetchMissing = withText.filter(c => !c.adText).length;
       warnings.push(`Hirdetésszöveg-letöltés sikertelen (${String(e?.message ?? e).slice(0, 120)}); az értékelés szöveg nélkül futott.`);
       degraded = true;
     }
     try {
-      judged = await deps.judge(withText.map(c => ({ ...c, adText: c.adText ?? '' })), await deps.context());
+      judged = await deps.judge(withText.map(c => ({ ...c, adText: c.adText ?? '' })), await deps.context(),
+        recovered => {
+          allowanceExhausted = true;
+          if (!recovered) allowanceUnrecovered = true;
+        });
       if ((judged?.unjudged ?? []).length) degraded = true;
     } catch (e) {
       warnings.push(`Az értékelő (Codex) nem futott le (${String(e?.message ?? e).slice(0, 160)}); ${fresh.length} új jelölt a következő futásra marad.`);
@@ -170,6 +212,10 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
       judged = null;
     }
   }
+
+  log(`v2_run event=evaluation slot=${slot} fresh=${fresh.length} prefetch_missing=${prefetchMissing} ` +
+    `unjudged=${judged?.unjudged?.length ?? fresh.length} allowance_exhausted=${Number(allowanceExhausted)} ` +
+    `allowance_unrecovered=${Number(allowanceUnrecovered)} duration_ms=${elapsed(evaluationStarted)}`);
 
   // ---- 8. merge
   const result = merge({
@@ -221,7 +267,10 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
     if (row.payload_sha256 !== payloadSha256) {
       // Another run committed this slot first: publish ITS result, send nothing.
       log(`v2_run event=already_completed slot=${slot} via=commit_conflict`);
+      outcome.publication = 'started';
       await publish(cf, await readSnapshot(cf));
+      outcome.publication = 'published';
+      outcome.delivery = 'skipped';
       return EXIT.OK;
     }
     // Our own batch landed and only its response was lost (the retry hit the
@@ -230,15 +279,19 @@ export async function runRefresh({ cf, deps, now = new Date(), env = {}, log = c
   }
   log(`v2_run event=committed slot=${slot} added=${result.diff.added.length} removed=${result.diff.removed.length} ` +
     `updated=${result.diff.updated} statements=${statements.length}`);
+  outcome.publication = 'started';
   await publish(cf, { jobs: snapshot, runNote });
+  outcome.publication = 'published';
   log(`v2_run event=published slot=${slot}`);
 
   // ---- 11. notify (assume-delivered policy; never changes the exit code)
   try {
     const delivery = await deps.notify({ previous, next: snapshot, runNote });
-    log(`v2_run event=notified slot=${slot} delivery=${delivery}`);
-  } catch (e) {
-    log(`v2_run event=notify_error slot=${slot} error=${String(e?.name ?? 'Error').replace(/[^A-Za-z]/g, '')}`);
+    outcome.delivery = ['sent', 'failed', 'unconfirmed', 'skipped', 'disabled'].includes(delivery) ? delivery : 'unknown';
+    log(`v2_run event=notified slot=${slot} delivery=${outcome.delivery}`);
+  } catch {
+    outcome.delivery = 'error';
+    log(`v2_run event=notify_error slot=${slot}`);
   }
   return degraded ? EXIT.DEGRADED : EXIT.OK;
 }
@@ -252,17 +305,38 @@ export function childEnv(env) {
 }
 
 function runChild(cmd, args, { cwd, env, log, name }) {
+  const started = performance.now();
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    const keep = d => { out = (out + d).slice(-20000); };
-    child.stdout.on('data', keep); child.stderr.on('data', keep);
-    child.once('error', () => resolve(127));
-    child.once('close', code => {
-      for (const line of out.trim().split('\n').slice(-15)) if (line) log(`v2_run child=${name} ${line}`);
-      resolve(code ?? 70);
-    });
+    const child = spawn(cmd, args, { cwd, env, stdio: 'ignore' });
+    const finish = code => {
+      log(`v2_run event=child_finished child=${name} exit=${code} duration_ms=${elapsed(started)}`);
+      resolve(code);
+    };
+    child.once('error', () => finish(127));
+    child.once('close', code => { if (child.pid !== undefined) finish(code ?? 70); });
   });
+}
+
+function logSourceHealth(log, slot, source, health) {
+  const { units, failed, skipped = units === undefined ? undefined : 0, truncated, rows, requests, retries,
+    queryRetries, http429, serverErrors, timeouts, cooldownMs, durationMs } = health;
+  const valid = [units, failed, skipped].every(value => count(value) !== 'unknown') && skipped <= failed && failed <= units;
+  const attempted = valid ? units - skipped : undefined;
+  const completed = valid ? units - failed : undefined;
+  const major = valid && units > 0 && failed / units > 0.25;
+  log(`v2_run event=source_health source=${source} major=${Number(major)} slot=${slot} ` +
+    `queries_scheduled=${count(units)} queries_attempted=${count(attempted)} queries_completed=${count(completed)} ` +
+    `queries_failed=${count(valid ? failed - skipped : undefined)} queries_skipped=${count(skipped)} queries_truncated=${count(truncated)} ` +
+    `rows=${count(rows)} requests=${count(requests)} retries=${count(retries)} query_retries=${count(queryRetries)} ` +
+    `http_429=${count(http429)} http_5xx=${count(serverErrors)} timeouts=${count(timeouts)} ` +
+    `cooldown_ms=${count(cooldownMs)} duration_ms=${count(durationMs)}`);
+}
+
+function searchHealth(document, rowKey, durationMs, queryRetries) {
+  const units = arrayCount(document?.queries);
+  const failures = arrayCount(document?.queryFailures);
+  return { units, failed: failures <= units ? failures : undefined, truncated: arrayCount(document?.truncatedQueries),
+    rows: arrayCount(document?.[rowKey]), durationMs, queryRetries };
 }
 
 async function readJson(file) {
@@ -294,6 +368,11 @@ export async function collectWithScripts({ previous, ledger, state, env, log, sa
     // The posted-salary floor comes from employee-cv (judge-profile.md).
     const listings = runChild('node', ['scripts/fetch-sources.mjs'], { ...opts('fetch-sources'),
       env: { ...childEnv(env), ...(salaryFloor ? { JOBS_SALARY_FLOOR_HUF: String(salaryFloor) } : {}) } });
+    const measure = async (command) => {
+      const started = performance.now();
+      const rc = await command;
+      return { rc, durationMs: elapsed(started) };
+    };
     const [sourcesRc, live, linkedin, indeedRun] = await Promise.all([
       listings,
       (async () => {
@@ -305,28 +384,38 @@ export async function collectWithScripts({ previous, ledger, state, env, log, sa
       })(),
       (async () => {
         if ((env.JOBS_REFRESH_LINKEDIN_ENABLED ?? 'true') !== 'true') return { skipped: true };
-        const rc = await runChild('node', ['scripts/fetch-linkedin.mjs'], opts('fetch-linkedin'));
-        if (rc !== 0 && rc !== 5) return { rc };
+        const { rc, durationMs } = await measure(runChild('node', ['scripts/fetch-linkedin.mjs'], opts('fetch-linkedin')));
+        if (rc !== 0 && rc !== 5) return { rc, durationMs };
         const frc = await runChild('node', ['scripts/filter-browser.mjs'], opts('filter-browser'));
-        return { rc, frc };
+        return { rc, frc, durationMs };
       })(),
       (async () => {
         // fetch-indeed.py + filter-indeed.mjs (ledger, then judgeLinkedIn).
         if (!has('scripts/fetch-indeed.py') || !has('scripts/filter-indeed.mjs')) return null;
-        const rc = await runChild(indeedPython(env), ['-I', 'scripts/fetch-indeed.py'], opts('fetch-indeed'));
-        if (rc !== 0) return { rc };
+        const { rc, durationMs } = await measure(runChild(indeedPython(env), ['-I', 'scripts/fetch-indeed.py'], opts('fetch-indeed')));
+        if (rc !== 0) return { rc, durationMs };
         const frc = await runChild('node', ['scripts/filter-indeed.mjs'], opts('filter-indeed'));
-        return { rc, frc };
+        return { rc, frc, durationMs };
       })(),
     ]);
     const file = rel => path.join(work, rel);
-    return interpretCollection({
-      sources: await readJson(file('.cache/sources-latest.json')), sourcesRc,
+    const [sources, linkedinRaw, indeedRaw] = await Promise.all(
+      ['sources-latest', 'browser-latest', 'indeed-latest'].map(name => readJson(file(`.cache/${name}.json`))));
+    const sourceHealth = {
+      Profession: { ...sources?.coverage?.profession, rows: arrayCount(sources?.profession) },
+      NoFluff: { ...sources?.coverage?.nfj, rows: arrayCount(sources?.nfj) },
+      LinkedIn: searchHealth(linkedinRaw, 'linkedinAlerts', linkedin.durationMs,
+        Array.isArray(linkedinRaw?.queries) ? linkedinRaw.queries.filter(q => q?.resumed === true).length : undefined),
+      Indeed: searchHealth(indeedRaw, 'rows', indeedRun?.durationMs),
+    };
+    const collection = await interpretCollection({
+      sources, sourcesRc,
       dead: live.rc === 0 ? await readJson(file('.cache/dead-ids.json')) : null,
       linkedin, filtered: linkedin.frc === 0 ? await readJson(file('.cache/browser-filtered.json')) : null,
       indeedRun, indeed: indeedRun?.frc === 0 ? await readJson(file('.cache/indeed-filtered.json')) : null,
       ledger, state, env, fetchDetail,
     });
+    return { ...collection, sourceHealth };
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -501,7 +590,7 @@ export async function sendTelegram(env, text, { fetchImpl = globalThis.fetch, re
 }
 
 /** notify-diff.mjs on previous vs new snapshot, then Telegram when enabled and changed. */
-export async function notifyWithScript({ previous, next, runNote }, env, { send = sendTelegram, log = console.log } = {}) {
+export async function notifyWithScript({ previous, next, runNote }, env, { send = sendTelegram } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobs-v2-notify-'));
   try {
     const f = name => path.join(dir, name);
@@ -510,10 +599,9 @@ export async function notifyWithScript({ previous, next, runNote }, env, { send 
     await fs.writeFile(f('last-run.json'), serialize(runNote));
     const message = await new Promise((resolve, reject) => {
       const child = spawn('node', [path.join(SCRIPTS, 'notify-diff.mjs'), f('previous.json'), f('jobs.json'), f('last-run.json')],
-        { env: { ...childEnv(process.env), NOTIFY_CHANGED_FILE: f('changed') }, stdio: ['ignore', 'pipe', 'pipe'] });
+        { env: { ...childEnv(process.env), NOTIFY_CHANGED_FILE: f('changed') }, stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
       child.stdout.on('data', d => { out += d; });
-      child.stderr.on('data', d => log(`v2_run child=notify-diff ${String(d).trim()}`));
       child.once('error', reject);
       child.once('close', code => code === 0 ? resolve(out.trimEnd()) : reject(new Error(`notify-diff exit ${code}`)));
     });
@@ -562,11 +650,12 @@ export function defaultDeps(env, now, log, cf) {
     // scripts/v2/prefetch.mjs and judge.mjs (architecture-v2.md "Judge
     // contract", "Prefetch"); imported lazily so this file loads without them.
     prefetch: async (candidates) => (await import('./prefetch.mjs')).prefetchAll(candidates),
-    judge: async (candidates, context) => (await import('./judge.mjs')).judge(candidates, context, { env, log, fallback }),
+    judge: async (candidates, context, onAllowanceExhausted) =>
+      (await import('./judge.mjs')).judge(candidates, context, { env, log, fallback, onAllowanceExhausted }),
     summarize: async (stats, kept, warnings) => (await import('./judge.mjs')).summarize(stats, kept, warnings, { env, log }),
     context: () => loadJudgeContext(env, scheduleSlot(now).slice(0, 10)),
     validate: (snapshot, runNote) => validateWithScript(snapshot, runNote, log),
-    notify: (args) => notifyWithScript(args, env, { log }),
+    notify: (args) => notifyWithScript(args, env, { send: (config, text) => sendTelegram(config, text, { log }) }),
   };
 }
 
@@ -578,8 +667,7 @@ export async function main(env = process.env, now = new Date(), log = console.lo
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then(code => { process.exitCode = code; }).catch(error => {
-    // error.message never carries a token: d1.mjs and sendTelegram build their own texts.
-    console.error(`v2_run event=failure reason=${String(error?.message ?? error).slice(0, 500)}`);
+    console.error(`v2_run event=failure reason=${error instanceof RunFailure ? error.message : 'unexpected_error'}`);
     process.exitCode = EXIT.FAILURE;
   });
 }

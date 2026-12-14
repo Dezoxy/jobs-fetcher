@@ -4,6 +4,7 @@ Owner: Toom. Prepared and cut over 2026-10-09. Azure owns production refreshes;
 the homelab timer is disabled. See the [cutover record](azure-cutover-2026-10-09.md).
 The [migration plan](azure-migration-plan.md) records scope, cost and measured
 memory evidence. This runbook describes the implemented operator commands.
+Use the [collection diagnostics](collection-diagnostics.md) to distinguish source coverage, evaluation, publication and delivery outcomes.
 Nothing here authorizes billed-resource creation, secret copying or cutover.
 
 > **v1 retired on 2026-11-25 (cutover step 4).** The refresh now runs the v2 runner on D1 ([architecture v2](architecture-v2.md)). Sections below that describe the Blob state machine, git publishing, `seed`/`export`/`reconcile`, `refresh-run.sh`, `claude-merge.mjs` or the dashboard deploy key are historical; that code is gone from `main` and only `refresh` and `backup` remain. The v1 state account `sttoomjobsweu` (container `jobs-state`) was deleted the same day after a private, checksummed archive of its 33 current blobs.

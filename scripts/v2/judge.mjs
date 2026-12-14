@@ -180,7 +180,7 @@ function settings(env) {
 
 // Only confirmed subscription exhaustion can invoke the optional API callback.
 // Never log the prompt, output, stderr or API exceptions.
-async function callCodex({ event, label, systemPrompt, schema, input, env, invoke, log, timeoutMs, cwd, fallback, batch = 0 }) {
+async function callCodex({ event, label, systemPrompt, schema, input, env, invoke, log, timeoutMs, cwd, fallback, onAllowanceExhausted, batch = 0 }) {
   const { model, effort } = settings(env);
   const schemaFile = path.join(cwd, 'schema.json');
   await fsp.writeFile(schemaFile, JSON.stringify(schema));
@@ -191,15 +191,20 @@ async function callCodex({ event, label, systemPrompt, schema, input, env, invok
   log(`${event} event=${ok ? 'success' : 'failure'} ${label} model=${model}` +
     (ok ? (payload ? '' : ' output=invalid_json') : ` reason=${failureReason(code, result)}`) +
     ` exit=${code} ${usageFields(result)}`);
-  if (code > 0 && result?.allowanceExhausted === true && !result.completed && fallback) {
+  const allowanceExhausted = code > 0 && result?.allowanceExhausted === true && !result.completed;
+  if (allowanceExhausted && fallback) {
     try {
       const recovered = await fallback({ event, batch, model, effort, systemPrompt, input, schema, timeoutMs });
-      if (recovered) return { ok: true, payload: recovered, model };
+      if (recovered) {
+        onAllowanceExhausted?.(true);
+        return { ok: true, payload: recovered, model };
+      }
     } catch {
       // A failed fallback leaves the original failure in force. Never log the exception.
       log(`${event} event=api_failure reason=unavailable`);
     }
   }
+  if (allowanceExhausted) onAllowanceExhausted?.(false);
   return { ok, payload, model: ok ? model : null };
 }
 
@@ -213,7 +218,7 @@ const isoDay = /^\d{4}-\d{2}-\d{2}$/;
  */
 export async function judge(candidates, context, {
   env = process.env, invoke = invokeCodex, log = console.log,
-  timeoutMs = 10 * 60000, batchSize = MAX_BATCH, fallback,
+  timeoutMs = 10 * 60000, batchSize = MAX_BATCH, fallback, onAllowanceExhausted,
 } = {}) {
   const text = name => typeof context?.[name] === 'string' && context[name].trim();
   if (!isoDay.test(context?.today ?? '') || !text('ownerProfile') || !text('targetRoles') || !text('salaryBenchmarks')) {
@@ -240,7 +245,7 @@ export async function judge(candidates, context, {
       if (broken) { unjudged.push(...ids); continue; }
       const call = await callCodex({ event: 'judge', label: `batch=${n + 1}/${batches.length} size=${batch.length}`,
         systemPrompt: PROMPTS.judge, schema: VERDICT_SCHEMA, input: renderBatchInput(batch, context),
-        env, invoke, log, timeoutMs, cwd, fallback, batch: n + 1 });
+        env, invoke, log, timeoutMs, cwd, fallback, onAllowanceExhausted, batch: n + 1 });
       if (!call.ok) {
         // The call failed: stop calling on this run; the rest stays unjudged.
         broken = true; unjudged.push(...ids); continue;

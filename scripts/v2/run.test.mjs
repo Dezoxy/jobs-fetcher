@@ -62,6 +62,35 @@ test('scheduleSlot: the latest 13:00 UTC slot', () => {
   assert.equal(scheduleSlot(NOW), SLOT);
 });
 
+test('run logs coverage loss, unknown counters, and the evaluation and publication outcomes', opts, async () => {
+  const cf = await seeded();
+  const logs = [];
+  try {
+    const collect = deps().collect;
+    const d = deps({
+      collect: async () => ({ ...await collect(), degraded: true, sourceHealth: {
+        Profession: { units: 7, failed: 2, skipped: 1, rows: 4, requests: 9, retries: 2, http429: 1, cooldownMs: 2000, durationMs: 2300 },
+        NoFluff: { units: 4, failed: 1, rows: 0 },
+        LinkedIn: { units: 'https://private.example/search', failed: 2 },
+      } }),
+      prefetch: async candidates => candidates,
+      judge: async (candidates, _context, confirmExhaustion) => {
+        confirmExhaustion(false);
+        return { verdicts: [], unjudged: candidates.map(c => c.id), judgeVersion: null, model: null };
+      },
+    });
+    assert.equal(await runRefresh({ cf, deps: d, now: NOW, log: line => logs.push(line) }), EXIT.DEGRADED);
+    const output = logs.join('\n');
+    assert.match(output, /source=Profession major=1 slot=\S+ queries_scheduled=7 queries_attempted=6 queries_completed=5 queries_failed=1 queries_skipped=1/);
+    assert.match(output, /source=Profession .* rows=4 requests=9 retries=2 query_retries=unknown http_429=1 http_5xx=unknown timeouts=unknown cooldown_ms=2000 duration_ms=2300/);
+    assert.match(output, /source=NoFluff major=0 slot=\S+ queries_scheduled=4 queries_attempted=4 queries_completed=3 queries_failed=1/);
+    assert.match(output, /source=LinkedIn major=0 slot=\S+ queries_scheduled=unknown queries_attempted=unknown queries_completed=unknown/);
+    assert.match(output, /event=evaluation slot=\S+ fresh=1 prefetch_missing=1 unjudged=1 allowance_exhausted=1 allowance_unrecovered=1/);
+    assert.match(output, /event=finished slot=\S+ exit=8 collection=degraded publication=published delivery=skipped/);
+    assert.doesNotMatch(output, /private\.example|Cloud Engineer|li-4490000001/);
+  } finally { cf.cleanup(); }
+});
+
 test('success: one batch commits, note then data go to KV, both pass validate.mjs', opts, async () => {
   const cf = await seeded();
   try {
@@ -197,7 +226,8 @@ test('an empty, noncanonical or mismatched override fails before run work', asyn
     const log = [];
     await assert.rejects(runRefresh({ now: NOW, env: { JOBS_REFRESH_REMOVAL_LIMIT_SLOT: requestedSlot },
       log: line => log.push(line) }), /JOBS_REFRESH_REMOVAL_LIMIT_SLOT must exactly match/);
-    assert.deepEqual(log, []);
+    assert.equal(log.length, 1);
+    assert.match(log[0], /event=finished .*exit=70 collection=not_started publication=not_started delivery=not_started/);
   }
 });
 
@@ -458,6 +488,8 @@ test('collectWithScripts materialises jobs.json and the ledger, runs the scripts
   const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-v2-fake-scripts-'));
   const w = (name, body) => fs.writeFileSync(path.join(fake, name), body);
   w('fetch-sources.mjs', `import fs from 'node:fs';
+    console.log('https://private.example/child-output');
+    console.error('private-child-stderr');
     const ledger = JSON.parse(fs.readFileSync('.cache/rejected-ids.json', 'utf8'));
     const env = Object.keys(process.env).filter(k => /TOKEN|SECRET|CLOUDFLARE/.test(k));
     fs.writeFileSync('.cache/sources-latest.json', JSON.stringify({ coverage: { profession: { units: 1, failed: 0 }, nfj: { units: 1, failed: 0 } }, errors: env,
@@ -476,10 +508,11 @@ pathlib.Path('.cache/indeed-latest.json').write_text(json.dumps({'state': 'ok', 
     fs.writeFileSync('.cache/indeed-filtered.json', JSON.stringify({ ...doc, rows: [{ id: 'in-Zz9', source: 'Indeed', role: 'SRE', company: 'Q', url: 'https://hu.indeed.com/viewjob?jk=Zz9' }] }));`);
   w('validate.test.mjs', 'throw new Error("tests are not copied")');
   const withIgnoredNfj = { ...ledger, 'nfj-sre-acme-budapest': { reason: 'tracker:ignored', judgeVersion: null, at: 'x' } };
+  const logs = [];
   try {
     const c = await collectWithScripts({ previous: { jobs: [{ id: 'pr-1' }] }, ledger: withIgnoredNfj,
       state: { ...emptyState, tracker: { 'nfj-sre-acme-budapest': { st: 'ignored', at: 'x' } } },
-      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'secret', TELEGRAM_BOT_TOKEN: 'secret' }, log: quiet, scriptsDir: fake,
+      env: { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'secret', TELEGRAM_BOT_TOKEN: 'secret' }, log: line => logs.push(line), scriptsDir: fake,
       salaryFloor: 900000 });
     const pr = c.candidates.find(x => x.id === 'pr-7');
     assert.equal(pr.role, 'li-900'); // the ledger reached the fetcher, minus the owner-ignored NFJ id
@@ -490,6 +523,8 @@ pathlib.Path('.cache/indeed-latest.json').write_text(json.dumps({'state': 'ok', 
     assert.equal(c.warnings.some(x => /TOKEN|SECRET|CLOUDFLARE/.test(x)), false); // children saw no secrets
     assert.equal(c.degraded, true); // LinkedIn exit 5
     assert.equal(c.candidates.filter(x => x.source === 'LinkedIn').length, 20);
+    assert.match(logs.join('\n'), /event=child_finished child=fetch-sources exit=0 duration_ms=\d+/);
+    assert.doesNotMatch(logs.join('\n'), /private\.example|private-child-stderr/);
   } finally { fs.rmSync(fake, { recursive: true, force: true }); }
 });
 
@@ -629,9 +664,11 @@ test('subscription exhaustion: the real judge path reserves, validates and publi
   });
   const actual = defaultDeps(env, NOW, quiet, cf);
   const d = deps({ judge: actual.judge });
+  const logs = [];
   for (let i = 0; i < 2; i++) {
-    assert.equal(await runRefresh({ cf, deps: d, now: NOW, log: quiet }), EXIT.OK);
+    assert.equal(await runRefresh({ cf, deps: d, now: NOW, log: line => logs.push(line) }), EXIT.OK);
   }
+  assert.match(logs.join('\n'), /event=evaluation slot=\S+ fresh=1 prefetch_missing=0 unjudged=0 allowance_exhausted=1 allowance_unrecovered=0/);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].response_format.json_schema.name, 'judge');
   assert.equal(d.calls.notify, 1);

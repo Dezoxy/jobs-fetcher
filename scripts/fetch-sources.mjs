@@ -38,6 +38,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { httpGet } from "./http.mjs";
+import {
+  createCoverage, createProfessionPacer, PROFESSION_GROUPS, recordStatus, transportError,
+} from "./profession-pacing.mjs";
 import { readLedger, ledgerLookup } from "./ledger.mjs";
 // The deterministic vetoes live in vetoes.mjs so the browser-collected
 // LinkedIn path runs the same rules — see that file.
@@ -116,8 +119,8 @@ function noteDrop(reason, row) {
 // from `errors` because not every error costs a unit — a posting with no URL
 // slug pushes an error and loses one row, not a whole category.
 const coverage = {
-  profession: { units: 0, failed: 0 },
-  nfj: { units: 0, failed: 0 },
+  profession: createCoverage(),
+  nfj: createCoverage(),
 };
 
 
@@ -129,18 +132,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // connection. Read the comment at the top of that file before switching this
 // back to fetch(): keep-alive reuse is what silently emptied this feed for
 // eight consecutive runs from 2026-09-04 19:19.
-async function get(url) {
+function request(url, beforeRequest) {
+  return httpGet(url, {
+    headers: { "User-Agent": UA, "Accept-Language": "hu-HU" },
+    timeoutMs: TIMEOUT_MS,
+    beforeRequest,
+  });
+}
+
+async function getNfj(url) {
+  const stats = coverage.nfj;
   for (let attempt = 0; ; attempt++) {
     try {
-      const { status, text } = await httpGet(url, {
-        headers: { "User-Agent": UA, "Accept-Language": "hu-HU" },
-        timeoutMs: TIMEOUT_MS,
-      });
-      // Profession answers 404 for a keyword+category combination with zero
-      // results (probed 2026-07-29: "megoldástervező" in category 25). That is
-      // an empty result set, not an error.
+      let retry = attempt > 0;
+      const { status, text } = await request(url, () => {
+        stats.requests++;
+        if (retry) stats.retries++;
+        retry = false;
+        return TIMEOUT_MS;
+      }).catch((error) => { throw transportError(error, stats); });
+      recordStatus(stats, status);
       if (status === 404) return null;
-      if (status < 200 || status > 299) throw new Error(`HTTP ${status} for ${url}`);
+      if (status < 200 || status > 299) throw new Error(`HTTP ${status}`);
       return text;
     } catch (e) {
       if (attempt >= MAX_RETRIES) throw e;
@@ -192,13 +205,10 @@ const PROFESSION_CATEGORIES = [25, 10]; // IT üzemeltetés/Telekom, IT programo
 const PAGE_SIZE = 20;
 const MAX_PAGES = 10; // safety valve per keyword+category
 
-// Tiny concurrency pool: ~100 listing pages sequentially would blow past
-// the scheduled task's patience; 6 parallel keyword+category groups keep
-// the whole run in the 10–20 s range while staying polite to the site.
-async function pool(jobs, limit) {
+async function pool(jobs, limit, stopped) {
   const queue = [...jobs];
   await Promise.all(Array.from({ length: limit }, async () => {
-    while (queue.length) await queue.shift()();
+    while (queue.length && !stopped()) await queue.shift()();
   }));
 }
 
@@ -208,14 +218,18 @@ async function fetchProfession(errors) {
   for (const [alert, keywords] of Object.entries(PROFESSION_FEEDS))
     for (const kw of keywords)
       for (const cat of PROFESSION_CATEGORIES) groups.push({ alert, kw, cat });
-  coverage.profession.units = groups.length;
+  const stats = coverage.profession;
+  const pacer = createProfessionPacer(stats);
+  stats.units = groups.length;
+  let started = 0;
 
   await pool(groups.map(({ alert, kw, cat }) => async () => {
+    started++;
     try {
       let page = 1, pages = 1;
       do {
         const url = `https://www.profession.hu/allasok/${page},${cat},0,${encodeURIComponent(kw)}`;
-        const html = await get(url);
+        const html = await pacer.get(url, request);
         if (html === null) break; // 404 = zero results for this combo
         const { items, totalCount } = parseListing(html);
         if (page === 1 && totalCount) pages = Math.min(MAX_PAGES, Math.ceil(totalCount / PAGE_SIZE));
@@ -267,7 +281,13 @@ async function fetchProfession(errors) {
       coverage.profession.failed++;
       errors.push(`profession "${kw}" cat ${cat}: ${e.message}`);
     }
-  }), 10);
+  }), PROFESSION_GROUPS, pacer.stopped);
+  const skipped = groups.length - started;
+  stats.skipped = skipped;
+  stats.failed += skipped;
+  stats.durationMs = pacer.durationMs();
+  stats.cooldownMs = Math.round(stats.cooldownMs);
+  if (skipped) errors.push(`profession: ${skipped} groups skipped after collection stopped`);
 
   return [...byAdId.values()].filter(Boolean); // nulls = ads vetoed on first sight
 }
@@ -289,6 +309,7 @@ function extractState(html) {
 }
 
 async function fetchNfj(errors) {
+  const started = performance.now();
   const byId = new Map();
   coverage.nfj.units = NFJ_CATEGORIES.length;
   for (const cat of NFJ_CATEGORIES) {
@@ -296,7 +317,7 @@ async function fetchNfj(errors) {
       let page = 1, totalPages = 1;
       do {
         const url = `https://nofluffjobs.com/hu/${cat}?${NFJ_CRITERIA}${page > 1 ? `&page=${page}` : ""}`;
-        const entry = extractState(await get(url));
+        const entry = extractState(await getNfj(url));
         totalPages = Math.max(1, entry.totalPages || 1);
         for (const p of entry.postings || []) {
           if (!(p.regions || []).includes("hu")) continue; // hard region guard
@@ -358,9 +379,11 @@ async function fetchNfj(errors) {
       } while (page <= totalPages);
     } catch (e) {
       coverage.nfj.failed++;
-      errors.push(`nfj category "${cat}": ${e.message}`);
+      const message = e instanceof SyntaxError ? "invalid search-result JSON" : e.message;
+      errors.push(`nfj category "${cat}": ${message}`);
     }
   }
+  coverage.nfj.durationMs = Math.round(performance.now() - started);
   return [...byId.values()].filter(Boolean); // nulls = postings vetoed on first sight
 }
 

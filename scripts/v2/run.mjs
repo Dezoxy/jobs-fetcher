@@ -290,11 +290,14 @@ export async function collectWithScripts({ previous, ledger, state, env, log, sa
     const opts = name => ({ cwd: work, env: childEnv(env), log, name });
     const has = rel => fsSync.existsSync(path.join(work, rel));
 
+    // Keep the liveness pool off Profession while listing requests are paced.
+    // The posted-salary floor comes from employee-cv (judge-profile.md).
+    const listings = runChild('node', ['scripts/fetch-sources.mjs'], { ...opts('fetch-sources'),
+      env: { ...childEnv(env), ...(salaryFloor ? { JOBS_SALARY_FLOOR_HUF: String(salaryFloor) } : {}) } });
     const [sourcesRc, live, linkedin, indeedRun] = await Promise.all([
-      // The posted-salary floor comes from employee-cv (judge-profile.md), never from this repo.
-      runChild('node', ['scripts/fetch-sources.mjs'], { ...opts('fetch-sources'),
-        env: { ...childEnv(env), ...(salaryFloor ? { JOBS_SALARY_FLOOR_HUF: String(salaryFloor) } : {}) } }),
+      listings,
       (async () => {
+        await listings;
         const rc = await runChild('node', ['scripts/check-liveness.mjs'], opts('liveness'));
         if (rc !== 0) return { rc };
         await runChild('node', ['scripts/check-liveness.mjs', '--retry-unknown'], opts('liveness-retry'));

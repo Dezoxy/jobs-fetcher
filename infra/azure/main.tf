@@ -8,6 +8,20 @@ locals {
     name = lower(replace(name, "_", "-"))
     url  = "${azurerm_key_vault.jobs.vault_uri}secrets/${secret_name}"
   } }
+  model_env = {
+    JOBS_REFRESH_MODEL        = "gpt-6.3-astra"
+    JOBS_REFRESH_MERGE_EFFORT = "medium"
+  }
+  # The judge reads this optional setting before the shared effort.
+  optional_model_env = {
+    JOBS_REFRESH_JUDGE_EFFORT = local.model_env.JOBS_REFRESH_MERGE_EFFORT
+  }
+  job_env = merge(
+    var.app_env,
+    local.model_env,
+    { for k, v in local.optional_model_env : k => v if contains(keys(var.app_env), k) },
+    local.cloud_env,
+  )
   cloud_env = {
     JOBS_CLOUD_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.runner.client_id
   }
@@ -141,7 +155,7 @@ resource "azurerm_container_app_job" "jobs" {
       command = ["node", "/app/scripts/cloud-run.mjs"]
       args    = [each.key]
       dynamic "env" {
-        for_each = merge(var.app_env, local.cloud_env, each.key == "backup" ? local.backup_env : local.refresh_env)
+        for_each = merge(local.job_env, each.key == "backup" ? local.backup_env : local.refresh_env)
         content {
           name  = env.key
           value = env.value
@@ -158,7 +172,7 @@ resource "azurerm_container_app_job" "jobs" {
   }
   lifecycle {
     precondition {
-      condition     = length(setintersection(toset(keys(var.app_env)), toset(keys(var.secret_names)))) == 0
+      condition     = length(setintersection(toset(keys(local.job_env)), toset(keys(var.secret_names)))) == 0
       error_message = "An environment variable must have exactly one nonsecret value or secret reference."
     }
   }

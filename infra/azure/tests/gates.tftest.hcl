@@ -41,6 +41,10 @@ run "manual_jobs_keep_backup_access_separate" {
     condition     = alltrue([for job in azurerm_container_app_job.jobs : length(setintersection(toset([for e in job.template[0].container[0].env : e.name]), toset(["JOBS_CLOUD_ACCOUNT_URL", "JOBS_CLOUD_CONTAINER", "JOBS_CLOUD_NAMESPACE"]))) == 0])
     error_message = "The retired v1 Blob state configuration must not reach either job."
   }
+  assert {
+    condition     = !contains([for e in azurerm_container_app_job.jobs["refresh"].template[0].container[0].env : e.name], "JOBS_REFRESH_JUDGE_EFFORT")
+    error_message = "When app_env omits the judge effort, the refresh job must keep using the merge effort fallback."
+  }
 }
 
 run "backup_gets_cloudflare_token_only_when_mapped" {
@@ -112,6 +116,31 @@ run "only_refresh_reaches_the_codex_login" {
   assert {
     condition     = alltrue([for job in azurerm_container_app_job.jobs : length(setintersection(toset([for e in job.template[0].container[0].env : e.name]), toset(["ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"]))) == 0])
     error_message = "No Claude configuration and no API key may reach either job."
+  }
+}
+
+run "refresh_uses_tracked_model_and_effort" {
+  command = plan
+  variables {
+    jobs_enabled = true
+    image        = "ghcr.io/dezoxy/jobs-fetcher@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    app_env = {
+      JOBS_REFRESH_MODEL            = "stale-private-model"
+      JOBS_REFRESH_MERGE_EFFORT     = "high"
+      JOBS_REFRESH_JUDGE_EFFORT     = "high"
+      JOBS_REFRESH_LINKEDIN_ENABLED = "false"
+    }
+  }
+  assert {
+    condition = { for e in azurerm_container_app_job.jobs["refresh"].template[0].container[0].env : e.name => e.value if contains([
+      "JOBS_REFRESH_MODEL", "JOBS_REFRESH_MERGE_EFFORT", "JOBS_REFRESH_JUDGE_EFFORT", "JOBS_REFRESH_LINKEDIN_ENABLED"
+      ], e.name) } == {
+      JOBS_REFRESH_MODEL            = "gpt-6.3-astra"
+      JOBS_REFRESH_MERGE_EFFORT     = "medium"
+      JOBS_REFRESH_JUDGE_EFFORT     = "medium"
+      JOBS_REFRESH_LINKEDIN_ENABLED = "false"
+    }
+    error_message = "The refresh job must enforce the tracked Codex model and effort while preserving unrelated app_env entries."
   }
 }
 

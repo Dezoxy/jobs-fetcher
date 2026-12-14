@@ -605,3 +605,35 @@ test('LinkedIn guest detail: parsed fields, gone, closed, throttled, unparseable
   assert.deepEqual(await fetchLinkedInDetail('li-1', { fetchImpl: res(200, '<html></html>') }), { state: 'unknown', why: 'unparseable' });
   assert.deepEqual(await fetchLinkedInDetail('li-x', { fetchImpl: res(200, html) }), { state: 'gone', why: 'malformed-id' });
 });
+
+test('subscription exhaustion: the real judge path reserves, validates and publishes only once', opts, async t => {
+  const cf = await seeded();
+  t.after(() => cf.cleanup());
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-allowance-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, 'codex'), `#!${process.execPath}
+    require('node:fs').readFileSync(0);
+    if (process.env.OPENAI_API_KEY) process.exit(2);
+    console.log(JSON.stringify({type:'turn.failed',error:{message:'You’ve hit your usage limit. Try again later.'}}));
+    process.exitCode = 1;
+  `, { mode: 0o700 });
+  const env = { PATH: bin, JOBS_REFRESH_MODEL: 'gpt-6.2-sol', JOBS_REFRESH_MERGE_EFFORT: 'xhigh',
+    OPENAI_API_KEY: 'test-only', JOBS_JUDGE_API_FALLBACK_ENABLED: 'true' };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push(JSON.parse(options.body));
+    const rows = await cf.query('tracker', "SELECT key FROM meta WHERE key GLOB 'jobs-api:*'");
+    assert.equal(rows.length, requests.length);
+    return { status: 200, json: async () => ({ choices: [{ finish_reason: 'stop',
+      message: { content: JSON.stringify({ verdicts: [keep(NEW.id)] }) } }] }) };
+  });
+  const actual = defaultDeps(env, NOW, quiet, cf);
+  const d = deps({ judge: actual.judge });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await runRefresh({ cf, deps: d, now: NOW, log: quiet }), EXIT.OK);
+  }
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].response_format.json_schema.name, 'judge');
+  assert.equal(d.calls.notify, 1);
+  assert.equal(JSON.parse(cf.kv.get('jobs.json')).jobs.at(-1).id, NEW.id);
+});

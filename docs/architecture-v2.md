@@ -255,7 +255,8 @@ Details (`scripts/v2/judge.mjs`, prompts in `docs/judge-prompt.md`):
   agent act (`DISABLED_FEATURES`: shell, exec, browser, computer use, apps,
   plugins, memories), in an empty temp cwd. Context and candidates go on
   **stdin**, candidates as one `<candidates_json>` block with `<`/`>`
-  JSON-escaped. Flags verified against the pinned codex-cli 0.172.0; an unknown
+  JSON-escaped. Astra subscription calls require the reviewed CLI pin in
+  `runtime/versions.env`. An unknown
   `--disable` name is a hard error, and CI checks the names against the image.
 - Env: `JOBS_REFRESH_MODEL` (a `gpt-*` id, default `gpt-6.3-astra`), `JOBS_REFRESH_JUDGE_EFFORT`
   (else `JOBS_REFRESH_MERGE_EFFORT`, else `medium`), `CODEX_HOME` (the login; set by

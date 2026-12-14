@@ -16,6 +16,12 @@ Nothing here authorizes billed-resource creation, secret copying or cutover.
 exact versions in package.json/package-lock.json. The judge runs the pinned
 Codex CLI on the ChatGPT subscription login: `gpt-6.3-astra` at medium effort.
 
+Both Azure jobs take their model and effort from [main.tf](../infra/azure/main.tf).
+The tracked settings override private `app_env` entries, including the optional
+`JOBS_REFRESH_JUDGE_EFFORT` when supplied. Use the
+[operator plan procedure](azure-image-deployment.md) for a model change.
+The automatic deployment guard accepts only image changes.
+
 The [cloud runner](../scripts/cloud-run.mjs) clones dashboard main into a private
 session and verifies every executable script, package manifest and refresh
 instruction against the image. Data-only commits can advance independently;
